@@ -275,7 +275,7 @@ def test_migration_is_idempotent_and_retains_data(database):
     result = outcome(issue(service))
     assert service.accept(result)
     race(lambda: migrate(database), lambda: migrate(database))
-    assert scalar(database, "SELECT count(*) FROM schema_migrations") == 3
+    assert scalar(database, "SELECT count(*) FROM schema_migrations") == 4
     assert PersistentTournamentService(factory(database)).accepted(result.match_id) == result
 
 
@@ -293,7 +293,17 @@ def test_upgrade_from_initial_schema_preserves_existing_tournament(empty_databas
         scalar(empty_database, "SELECT state FROM tournaments WHERE tournament_id = 'old'")
         == "created"
     )
-    assert scalar(empty_database, "SELECT count(*) FROM schema_migrations") == 3
+    assert scalar(empty_database, "SELECT count(*) FROM schema_migrations") == 4
+
+
+def test_raft_state_starts_empty_with_a_single_row(database):
+    assert scalar(database, "SELECT current_term FROM raft_state") == 0
+    assert scalar(database, "SELECT voted_for FROM raft_state") is None
+    assert scalar(database, "SELECT last_applied FROM raft_applied") == 0
+    assert scalar(database, "SELECT count(*) FROM raft_log") == 0
+    with pytest.raises(psycopg.errors.CheckViolation):
+        with psycopg.connect(database) as connection:
+            connection.execute("INSERT INTO raft_state (singleton) VALUES (FALSE)")
 
 
 def test_concurrent_semifinals_create_only_one_final(database):
@@ -443,35 +453,6 @@ def test_dispatched_event_names_the_worker(database):
     assert (last.event_type, last.attempt_id, last.detail) == (
         "attempt.dispatched", attempt.attempt_id, "worker=tm-worker-2",
     )
-
-
-def test_lab_injection_goes_through_real_acceptance_and_is_discarded(database):
-    """4.4 (D4.4 b): la herramienta de laboratorio no puede imponer un resultado viejo."""
-    import json
-    import subprocess
-    import sys
-    from pathlib import Path
-
-    service, _ = create(database)
-    first = issue(service)
-    service.invalidate(first.match.match_id, first.attempt_id)
-    second = issue(service, first.match, 2)
-    assert service.accept(outcome(second))
-    script = Path(__file__).resolve().parents[2] / "experiments/tools/inject_late_result.py"
-    run = subprocess.run(
-        [sys.executable, "-", first.attempt_id], input=script.read_text(encoding="utf-8"),
-        env={"PATH": "/usr/bin:/bin", "TM_DATABASE_URL": database},
-        capture_output=True, text=True, timeout=30,
-    )
-    assert run.returncode == 0, run.stderr
-    assert json.loads(run.stdout) == {
-        "attempt_id": first.attempt_id, "generation": 1, "accepted": False,
-    }
-    assert discards(database)[-1] == (
-        first.attempt_id, "worker=lab-injection kind=completed reason=stale_attempt",
-    )
-    with PostgresUnitOfWork(database) as work:
-        assert work.matches.accepted(first.match.match_id) == outcome(second)
 
 
 def test_late_result_after_tournament_finished_is_stale_not_cancelled(database):

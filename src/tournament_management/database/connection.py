@@ -31,7 +31,8 @@ def check_schema(database_url: str) -> None:
         with psycopg.connect(database_url, connect_timeout=3) as connection:
             rows = connection.execute("SELECT version FROM schema_migrations").fetchall()
             versions = {row[0] for row in rows}
-            if not {"0001_initial", "0002_durable", "0003_artifact_availability"} <= versions:
+            if not {"0001_initial", "0002_durable", "0003_artifact_availability",
+                    "0004_raft"} <= versions:
                 raise OSError("El esquema PostgreSQL requiere tm migrate")
     except psycopg.Error as exc:
         raise OSError("El esquema PostgreSQL no está disponible; ejecuta tm migrate") from exc
@@ -50,6 +51,7 @@ def migrate(database_url: str) -> None:
         ("0001_initial", "migrations/0001_initial.sql"),
         ("0002_durable", "migrations/0002_durable.sql"),
         ("0003_artifact_availability", "migrations/0003_artifact_availability.sql"),
+        ("0004_raft", "migrations/0004_raft.sql"),
     )
     try:
         with psycopg.connect(database_url, connect_timeout=5) as connection:

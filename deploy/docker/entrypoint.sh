@@ -29,7 +29,10 @@ serve_with_local_database() {
   else
     "${as_postgres[@]}" initdb -D "$TM_PGDATA" -U tm -A trust --encoding=UTF8
   fi
-  "${as_postgres[@]}" postgres -D "$TM_PGDATA" -c listen_addresses='' -k "$socket" &
+  # fsync y synchronous_commit explícitos: Raft guarda término, voto y log antes
+  # de responder, y eso solo vale si PostgreSQL confirma en disco.
+  "${as_postgres[@]}" postgres -D "$TM_PGDATA" -c listen_addresses='' -k "$socket" \
+    -c fsync=on -c synchronous_commit=on &
   pg_pid=$!
   trap 'stop "$serve_pid" TERM; stop "$pg_pid" INT; exit 0' TERM INT
   # -d postgres: sin él, pg_isready prueba la base "tm" y deja un FATAL en el log.
@@ -69,8 +72,7 @@ if (($#)); then shift; fi
 case "$role" in
   coordinator)
     export TM_ROLE=coordinator
-    serve=(tm serve --backend "${TM_BACKEND:-local}" --ray-address "${TM_RAY_ADDRESS:-ray://tm-head:10001}"
-           --http-host 0.0.0.0 "$@")
+    serve=(tm serve --http-host 0.0.0.0 "$@")
     if [[ -n "${TM_PGDATA:-}" ]]; then
       serve_with_local_database "${serve[@]}"
     fi
@@ -80,23 +82,8 @@ case "$role" in
     fi
     exec "${serve[@]}"
     ;;
-  ray-head)
-    exec ray start --head --port=6379 --ray-client-server-port=10001 \
-      --num-cpus=0 --num-gpus=0 --include-dashboard=false \
-      --object-store-memory="${TM_OBJECT_STORE_BYTES:-268435456}" \
-      --disable-usage-stats --block "$@"
-    ;;
-  ray-worker)
-    export TM_WORKER_LOG_PATH=/proc/1/fd/1
-    # El nombre de nodo es la identidad pública del worker (hostname del contenedor).
-    exec ray start --address="${TM_RAY_HEAD_ADDRESS:-tm-head:6379}" \
-      --node-name="$(hostname)" \
-      --num-cpus="${TM_WORKER_CPUS:-1}" --num-gpus=0 --resources='{"tm_worker": 1}' \
-      --object-store-memory="${TM_OBJECT_STORE_BYTES:-268435456}" \
-      --disable-usage-stats --block "$@"
-    ;;
   *)
-    printf 'Rol desconocido: %s. Use coordinator, ray-head o ray-worker.\n' "$role" >&2
+    printf 'Rol desconocido: %s. Use coordinator.\n' "$role" >&2
     exit 2
     ;;
 esac

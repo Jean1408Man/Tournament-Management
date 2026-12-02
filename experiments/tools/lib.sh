@@ -2,7 +2,7 @@
 # Utilidades comunes de los escenarios de fallo.
 # Cada escenario guarda su evidencia en experiments/results/<escenario>-<fecha>/
 # y termina con código distinto de 0 si alguna comprobación falla.
-# Modo Docker (deploy/docker/start-cluster.sh con TM_BACKEND=ray) o local
+# Modo Docker (deploy/docker/start-cluster.sh) o local
 # (deploy/local/local-cluster.sh start); ver deploy/ARRANQUE.md.
 set -euo pipefail
 
@@ -135,8 +135,6 @@ EOF
 
 field() { "$PY" -c "import json,sys; print(json.loads(sys.argv[1])[sys.argv[2]])" "$1" "$2"; }
 
-worker_of_event() { field "$1" detail | sed 's/^worker=//'; }
-
 sample_workers() {  # etiqueta → añade una muestra con hora a workers.log
   printf '%s %s %s\n' "$(date +%H:%M:%S)" "$1" "$(curl -s --max-time 10 "$API/api/v1/workers")" \
     >> "$RESULTS/workers.log"
@@ -176,54 +174,7 @@ fi
 LOCAL_CLUSTER="bash deploy/local/local-cluster.sh"
 LOCAL_HOME="${TM_LOCAL_HOME:-$HOME/.local/share/tournament-management}"
 LOCAL_DB="postgresql:///tournament_management?host=$LOCAL_HOME/run&port=${TM_LOCAL_PG_PORT:-5433}&user=tm"
-LOCAL_PY="${TM_VENV:-${UV_PROJECT_ENVIRONMENT:-$PROJECT_DIR/.venv}}/bin/python"
 
-local_alive() { [[ -f "$LOCAL_HOME/run/$1.pid" ]] && kill -0 "$(cat "$LOCAL_HOME/run/$1.pid")" 2>/dev/null; }
-
-worker_kill() {
-  if [[ $MODE == docker ]]; then docker kill --signal KILL "$1" >/dev/null; else $LOCAL_CLUSTER kill "$1" >/dev/null; fi
-}
-worker_pause() {
-  if [[ $MODE == docker ]]; then docker pause "$1" >/dev/null; else $LOCAL_CLUSTER pause "$1" >/dev/null; fi
-}
-worker_unpause() {
-  if [[ $MODE == docker ]]; then docker unpause "$1" >/dev/null; else $LOCAL_CLUSTER resume "$1" >/dev/null; fi
-}
-worker_state() {  # en marcha / detenido, para la evidencia
-  if [[ $MODE == docker ]]; then
-    docker container inspect --format '{{.State.Status}}' "$1"
-  elif local_alive "$1"; then echo running; else echo exited; fi
-}
-ray_settled() {  # Ray lista exactamente un nodo vivo por worker en marcha
-  local expected
-  if [[ $MODE == docker ]]; then
-    expected=$(docker ps --filter "label=org.tournament-management.project=tournament-management" \
-      --format '{{.Names}}' | grep -c '^tm-worker-')
-    docker exec tm-head timeout --kill-after=2 30 python -m tournament_management.cluster.ray_topology \
-      --address ray://tm-head:10001 --expected-workers "$expected" >/dev/null 2>&1
-  else
-    expected=$(ls "$LOCAL_HOME/run"/tm-worker-*.pid 2>/dev/null | wc -l)
-    "$LOCAL_PY" -m tournament_management.cluster.ray_topology \
-      --address "ray://127.0.0.1:${TM_LOCAL_RAY_CLIENT_PORT:-10001}" --expected-workers "$expected" >/dev/null 2>&1
-  fi
-}
-worker_restore() {  # vuelve a arrancar el worker y espera a verlo available con Ray asentado
-  local name="$1" deadline=$((SECONDS + 120))
-  if [[ $MODE == docker ]]; then
-    [[ "$(docker container inspect --format '{{.State.Running}}' "$name")" == true ]] ||
-      docker start "$name" >/dev/null
-  else
-    $LOCAL_CLUSTER restore "$name" >/dev/null
-  fi
-  # available no basta: tras un reinicio Ray lista ~15 s el nodo viejo y el nuevo,
-  # y un intento enviado al viejo falla con TaskUnschedulableError.
-  while ((SECONDS < deadline)); do
-    curl -s "$API/api/v1/workers" | grep -q "\"worker_id\":\"$name\",\"status\":\"available\"" &&
-      ray_settled && return 0
-    sleep 2
-  done
-  log "Aviso: $name no volvió a available con un solo nodo Ray en 120 s"
-}
 coordinator_freeze() {  
   if [[ $MODE == docker ]]; then
     MSYS_NO_PATHCONV=1 docker exec tm-coordinator python -c '
@@ -251,52 +202,11 @@ coordinator_restore() {  # arranca el coordinador y espera /ready 200; imprime l
   done
   log "Aviso: el coordinador no quedó listo en 180 s"; echo -1
 }
-head_kill() {
-  if [[ $MODE == docker ]]; then docker kill --signal KILL tm-head >/dev/null; else $LOCAL_CLUSTER kill head >/dev/null; fi
-}
-cluster_line() {  # estado de cada componente en una línea
-  if [[ $MODE == docker ]]; then
-    docker ps -a --filter name=tm- --format '{{.Names}}:{{.State}}' | sort | tr '\n' ' '
-  else
-    local name
-    for name in head $(cd "$LOCAL_HOME/run" 2>/dev/null && ls tm-worker-*.pid 2>/dev/null | sed 's/\.pid$//') coordinator; do
-      printf '%s:%s ' "$name" "$(local_alive "$name" && echo running || echo exited)"
-    done
-  fi
-}
-coordinator_logs() {
-  if [[ $MODE == docker ]]; then docker logs --tail 60 tm-coordinator 2>&1; else tail -60 "$LOCAL_HOME/logs/coordinator.log"; fi
-}
-cluster_recover() {  # procedimiento de recuperación tras perder el head (OPERATIONS.md)
-  if [[ $MODE == docker ]]; then
-    local name
-    docker start tm-head >/dev/null
-    for name in $(docker ps -a --filter "label=org.tournament-management.project=tournament-management" \
-        --format '{{.Names}}' | grep '^tm-worker-'); do
-      docker restart "$name" >/dev/null
-    done
-    docker restart tm-coordinator >/dev/null
-  else
-    $LOCAL_CLUSTER recover >/dev/null
-  fi
-}
 db_scalar() {  
   if [[ $MODE == docker ]]; then
     MSYS_NO_PATHCONV=1 docker exec tm-coordinator psql -h /run/postgresql -U tm \
       -d tournament_management -Atc "$1"
   else
     "$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -1)/psql" "$LOCAL_DB" -Atc "$1"
-  fi
-}
-attempt_timeout_seconds() {  # plazo real del intento: el configurado + la espera del worker
-  local code='import os; from tournament_management.config import Settings; s = Settings.load({}, os.environ); print((s.attempt_timeout_ms + s.worker_delay_ms) // 1000)'
-  if [[ $MODE == docker ]]; then docker exec tm-coordinator python -c "$code"
-  else TM_WORKER_DELAY_MS="$(cat "$LOCAL_HOME/run/worker_delay_ms" 2>/dev/null || echo 0)" "$LOCAL_PY" -c "$code"; fi
-}
-inject_late() {  # attempt_id → JSON de la herramienta de laboratorio
-  if [[ $MODE == docker ]]; then
-    docker exec -i tm-coordinator python - "$1" < "$TOOLS_DIR/inject_late_result.py"
-  else
-    TM_DATABASE_URL="$LOCAL_DB" "$LOCAL_PY" - "$1" < "$TOOLS_DIR/inject_late_result.py"
   fi
 }

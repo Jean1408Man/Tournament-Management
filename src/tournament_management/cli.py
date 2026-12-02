@@ -42,12 +42,6 @@ def build_parser() -> argparse.ArgumentParser:
             command.add_argument("--competitor-id", required=True)
         elif name == "verify-artifact":
             command.add_argument("--artifact-hash", required=True)
-    probe = commands.add_parser(
-        "probe-cluster", help="Ejecuta una tarea de diagnóstico en cada worker Ray."
-    )
-    probe.add_argument("--ray-address", default=None, help="Dirección ray://host:10001")
-    probe.add_argument("--expected-workers", type=int, default=2)
-    probe.add_argument("--timeout-seconds", type=int, default=30, help="Plazo de las tareas")
     match = commands.add_parser("match", help="Ejecuta una partida local desde una especificación.")
     match.add_argument("--spec", required=True)
     simulate = commands.add_parser("simulate", help="Simula un torneo local.")
@@ -78,9 +72,6 @@ def main() -> None:
         return
     if args.command == "doctor":
         command_handlers.doctor(settings)
-        return
-    if args.command == "probe-cluster":
-        command_handlers.probe_cluster(settings, args, parser)
         return
     if args.command == "migrate":
         command_handlers.migrate(settings, parser)

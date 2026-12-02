@@ -11,7 +11,6 @@ requires-python = ">=3.12,<3.13"
 dependencies = [
   "fastapi==0.115.12",
   "psycopg[binary]==3.2.9",
-  "ray[default]==2.40.0",
   "uvicorn[standard]==0.34.3",
 ]
 

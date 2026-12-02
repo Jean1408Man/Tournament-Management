@@ -28,7 +28,6 @@ def create_app(settings: Settings) -> FastAPI:
 
                 check_schema(settings.database_url)
                 logger.info("Conexión PostgreSQL comprobada")
-            # runtime.py abre y cierra la conexión Ray junto con el backend.
             with application_services(settings) as services:
                 app.state.services = services
                 logger.info("Servicio HTTP iniciado")

@@ -17,9 +17,11 @@ from tournament_management.shared.logging import JsonFormatter
 
 
 def test_precedence():
-    settings = Settings.load({"http_port": "9000"}, {"TM_HTTP_PORT": "7000", "TM_BACKEND": "ray"})
+    settings = Settings.load(
+        {"http_port": "9000"}, {"TM_HTTP_PORT": "7000", "TM_LOG_LEVEL": "DEBUG"}
+    )
     assert settings.http_port == 9000
-    assert settings.backend == "ray"
+    assert settings.log_level == "DEBUG"
     assert settings.role == "coordinator"
 
 
@@ -28,7 +30,6 @@ def test_precedence():
     [
         {"TM_HTTP_PORT": "wrong"},
         {"TM_HTTP_PORT": "65536"},
-        {"TM_BACKEND": "unknown"},
         {"TM_ROLE": "unknown"},
         {"TM_MAX_RETRIES": "-1"},
         {"TM_LOG_LEVEL": "invalid"},
@@ -93,7 +94,7 @@ def test_doctor_unwritable_target(tmp_path):
         ("simulate",),
         ("verify",),
         ("serve", "--http-port", "wrong"),
-        ("serve", "--role", "ray-worker"),
+        ("serve", "--role", "worker"),
     ],
 )
 def test_cli_rejects_unsupported_actions(args):

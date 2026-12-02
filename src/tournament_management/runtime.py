@@ -37,42 +37,12 @@ def check_storage(settings: Settings, *, create: bool = False) -> None:
 def application_services(settings: Settings) -> Iterator[ApiServices | None]:
     for message in settings.timing_warnings():
         logger.warning(message)
-    connection = None
-    try:
-        if settings.backend == "ray":
-            # Una sola conexión por proceso: la abre la composición y la cede
-            # al backend, que no importa cluster/. Si falla, no se sirve HTTP.
-            from tournament_management.cluster.ray_connection import RayConnection
-
-            connection = RayConnection(settings.ray_address)
-            connection.connect()
-            logger.info("Conexión Ray Client establecida")
-        with _services(settings, connection) as services:
-            yield services
-    finally:
-        if connection is not None:
-            connection.close()
-
-
-def _backend(settings: Settings, store: FileArtifactStore, connection):
-    if connection is None:
-        return LocalExecution(
-            lambda attempt, cancel: run_registered_match(
-                attempt, store, cancel=cancel, delay_ms=settings.worker_delay_ms
-            ),
-        )
-    from tournament_management.execution.backends.ray import RayExecution
-
-    # Los workers descargan los bots del coordinador (4.2): no reciben el almacén.
-    return RayExecution(
-        connection.snapshot,
-        cancel_grace_ms=settings.cancel_grace_ms,
-        suspect_cooldown_ms=settings.suspect_cooldown_ms,
-    )
+    with _services(settings) as services:
+        yield services
 
 
 @contextmanager
-def _services(settings: Settings, connection) -> Iterator[ApiServices | None]:
+def _services(settings: Settings) -> Iterator[ApiServices | None]:
     if not settings.database_url:
         yield None
         return
@@ -96,7 +66,11 @@ def _services(settings: Settings, connection) -> Iterator[ApiServices | None]:
         internal_token=settings.internal_token,
     )
     try:
-        services.backend = _backend(settings, store, connection)
+        services.backend = LocalExecution(
+            lambda attempt, cancel: run_registered_match(
+                attempt, store, cancel=cancel, delay_ms=settings.worker_delay_ms
+            ),
+        )
         policy = ExecutionPolicy(
             **{field.name: getattr(settings, field.name) for field in fields(ExecutionPolicy)}
         )
@@ -124,8 +98,6 @@ def readiness(settings: Settings, services: ApiServices | None) -> dict:
             checks["database"] = "ready"
         except OSError:
             checks["database"] = "unavailable"
-    # Con Ray, listo significa conexión abierta y coordinador sano; la falta de
-    # workers no lo cambia y se observa en /api/v1/workers.
     if services and services.coordinator and services.coordinator.healthy:
         checks["execution"] = "ready"
     return checks

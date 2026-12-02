@@ -155,7 +155,7 @@ def doctor(settings: Settings) -> None:
         "versions": {
             "python": python_version(),
             "application": __version__,
-            **{name: version(name) for name in ("ray", "fastapi", "uvicorn")},
+            **{name: version(name) for name in ("fastapi", "uvicorn", "psycopg")},
         },
         "scope": "configuration_and_storage",
         "cluster_checked": False,
@@ -169,24 +169,6 @@ def doctor(settings: Settings) -> None:
     print(json.dumps(report, ensure_ascii=False))
     if report["status"] == "error":
         raise SystemExit(1)
-
-
-def probe_cluster(
-    settings: Settings, args: argparse.Namespace, parser: argparse.ArgumentParser
-) -> None:
-    if not settings.ray_address.startswith("ray://") or settings.ray_address == "ray://":
-        parser.error("probe-cluster requiere --ray-address ray://host:10001 o TM_RAY_ADDRESS")
-    if args.expected_workers < 1 or args.timeout_seconds < 1:
-        parser.error("expected-workers y timeout-seconds deben ser positivos")
-    from tournament_management.cluster.ray_probe import probe_cluster as execute_probe
-    from tournament_management.execution.backend import ExecutionError
-
-    try:
-        report = execute_probe(settings.ray_address, args.expected_workers, args.timeout_seconds)
-    except (ExecutionError, ValueError) as exc:
-        print(json.dumps({"status": "error", "error": str(exc)}, ensure_ascii=False))
-        raise SystemExit(1) from exc
-    print(json.dumps(report, ensure_ascii=False))
 
 
 def migrate(settings: Settings, parser: argparse.ArgumentParser) -> None:
@@ -204,7 +186,7 @@ def migrate(settings: Settings, parser: argparse.ArgumentParser) -> None:
 
 def serve(settings: Settings, parser: argparse.ArgumentParser) -> None:
     if settings.role != "coordinator":
-        parser.error("tm serve requiere el rol coordinator; los roles Ray arrancarán en 1.5")
+        parser.error("tm serve requiere el rol coordinator")
     from tournament_management.app import create_app
     from tournament_management.shared.logging import configure_logging
 

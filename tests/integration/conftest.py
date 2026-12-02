@@ -62,7 +62,8 @@ def postgres_server():
                 "-l",
                 str(root / "server.log"),
                 "-o",
-                f"-c listen_addresses='' -c unix_socket_directories='{root}'",
+                f"-c listen_addresses='' -c unix_socket_directories='{root}'"
+                " -c fsync=on -c synchronous_commit=on",
                 "-w",
                 "start",
             ],

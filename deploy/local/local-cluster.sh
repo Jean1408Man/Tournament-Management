@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
-# Clúster sin Docker: PostgreSQL propio, head y workers de Ray y el
-# coordinador como procesos de Linux/WSL. Mismos parámetros que start-cluster.sh.
-# Los datos persisten en TM_LOCAL_HOME (~/.local/share/tournament-management)
-# entre stop y start; solo `reset` los borra. Guía: deploy/ARRANQUE.md.
+# Clúster sin Docker: PostgreSQL propio y el coordinador como procesos de
+# Linux/WSL. Mismos parámetros que start-cluster.sh. Los datos persisten en
+# TM_LOCAL_HOME (~/.local/share/tournament-management) entre stop y start; solo
+# `reset` los borra. Guía: deploy/ARRANQUE.md.
 #
-# Uso: bash deploy/local/local-cluster.sh start|stop|status|reset|add-worker N|
-#      kill NOMBRE|pause NOMBRE|resume NOMBRE|restore NOMBRE|recover
-# NOMBRE: head, coordinator o tm-worker-N.
+# Uso: bash deploy/local/local-cluster.sh start|stop|status|reset|
+#      kill coordinator|pause coordinator|resume coordinator|restore coordinator
 set -euo pipefail
 
 PROJECT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -15,12 +14,9 @@ LOCAL_HOME="${TM_LOCAL_HOME:-$HOME/.local/share/tournament-management}"
 RUN="$LOCAL_HOME/run" LOGS="$LOCAL_HOME/logs" PGDATA_DIR="$LOCAL_HOME/postgres"
 # Donde instala uv sync: TM_VENV, o UV_PROJECT_ENVIRONMENT si uv lo usa, o .venv.
 VENV="${TM_VENV:-${UV_PROJECT_ENVIRONMENT:-$PROJECT_DIR/.venv}}"
-API_PORT="${TM_API_PORT:-8000}" CLIENT_PORT="${TM_LOCAL_RAY_CLIENT_PORT:-10001}"
-PG_PORT="${TM_LOCAL_PG_PORT:-5433}" WORKERS="${TM_LOCAL_WORKERS:-${TM_WORKERS:-4}}"
+API_PORT="${TM_API_PORT:-8000}" PG_PORT="${TM_LOCAL_PG_PORT:-5433}"
 DB_URL="postgresql:///tournament_management?host=$RUN&port=$PG_PORT&user=tm"
 API="http://127.0.0.1:$API_PORT"
-# Misma mitigación gRPC que el despliegue Docker.
-export GRPC_POLL_STRATEGY=poll GRPC_ENABLE_FORK_SUPPORT=true RAY_USAGE_STATS_ENABLED=0
 
 die() { printf '%s\n' "$*" >&2; exit 1; }
 say() { printf '%s\n' "$*"; }
@@ -38,7 +34,7 @@ pg_bin() {
 
 alive() { [[ -f "$RUN/$1.pid" ]] && kill -0 "$(cat "$RUN/$1.pid")" 2>/dev/null; }
 
-tree() {  # pid → él y todos sus descendientes (un nodo Ray entero, como un contenedor)
+tree() {  # pid → él y todos sus descendientes (el coordinador y sus bots)
   local pids=("$1") i=0 child
   while ((i < ${#pids[@]})); do
     for child in $(ps -eo pid=,ppid= | awk -v p="${pids[$i]}" '$2 == p {print $1}'); do
@@ -82,8 +78,10 @@ postgres_start() {
   fi
   if ! "$bin/pg_ctl" -D "$PGDATA_DIR" status >/dev/null 2>&1; then
     # Solo socket Unix en RUN: no abre puertos TCP ni choca con otro PostgreSQL.
+    # fsync y synchronous_commit explícitos, como en Docker: Raft confía en el disco.
     "$bin/pg_ctl" -D "$PGDATA_DIR" -l "$LOGS/postgres.log" -w \
-      -o "-k $RUN -c listen_addresses='' -p $PG_PORT" start > /dev/null
+      -o "-k $RUN -c listen_addresses='' -p $PG_PORT -c fsync=on -c synchronous_commit=on" \
+      start > /dev/null
   fi
   if ! "$bin/psql" -h "$RUN" -p "$PG_PORT" -U tm -d postgres -Atc \
       "SELECT 1 FROM pg_database WHERE datname = 'tournament_management'" | grep -q 1; then
@@ -93,55 +91,16 @@ postgres_start() {
   say "Disponible: PostgreSQL (datos en $PGDATA_DIR)"
 }
 
-clean_ray() {
-  # Restos de un arranque anterior (procesos de Ray sin dueño o la sesión vieja de
-  # /tmp/ray) hicieron fallar el registro de un worker al volver a arrancar.
-  "$VENV/bin/ray" stop --force > /dev/null 2>&1 || true
-  rm -rf /tmp/ray/session_latest
-}
-
-head_start() {
-  rm -f "$RUN/head.address"
-  : > "$LOGS/head.log"
-  start_bg head "$VENV/bin/python" deploy/local/local_cluster.py head \
-    --client-port "$CLIENT_PORT" --address-file "$RUN/head.address"
-  wait_for "head de Ray" 120 --watch head test -s "$RUN/head.address" ||
-    die "El head de Ray terminó al arrancar (ver $LOGS/head.log)"
-}
-
-# Espera de laboratorio fijada al arrancar; add-worker y restore reutilizan la misma.
+# Espera de laboratorio fijada al arrancar; restore reutiliza la misma.
 worker_delay() { cat "$RUN/worker_delay_ms" 2>/dev/null || echo 0; }
 
-worker_start() {  # nombre
-  [[ "$1" =~ ^tm-worker-[0-9]+$ ]] || die "Nombre de worker inválido: $1"
-  alive "$1" && { say "$1 ya está en marcha"; return 0; }
-  local attempt
-  for attempt in 1 2; do
-    : > "$LOGS/$1.log"
-    # Sin volumen compartido: descarga los bots del coordinador con el token.
-    TM_ARTIFACT_URL="$API" TM_INTERNAL_TOKEN="$(cat "$RUN/token")" \
-      TM_WORKER_DELAY_MS="$(worker_delay)" TM_WORKER_LOG_PATH="$LOGS/$1.log" \
-      start_bg "$1" "$VENV/bin/python" deploy/local/local_cluster.py worker \
-      --name "$1" --address-file "$RUN/head.address"
-    wait_for "$1" 120 --watch "$1" grep -q "listo worker $1" "$LOGS/$1.log" && return 0
-    say "$1 terminó al registrarse (intento $attempt): $(grep -m1 -E 'Error|error' "$LOGS/$1.log" | cut -c1-160)"
-    stop_one "$1"
-  done
-  die "$1 no pudo registrarse en el head (ver $LOGS/$1.log)"
-}
-
 coordinator_start() {
-  TM_DATABASE_URL="$DB_URL" TM_DATA_DIR="$LOCAL_HOME/data" TM_BACKEND=ray \
-    TM_RAY_ADDRESS="ray://127.0.0.1:$CLIENT_PORT" TM_INTERNAL_TOKEN="$(cat "$RUN/token")" \
+  TM_DATABASE_URL="$DB_URL" TM_DATA_DIR="$LOCAL_HOME/data" \
+    TM_INTERNAL_TOKEN="$(cat "$RUN/token")" \
     TM_HTTP_HOST=127.0.0.1 TM_HTTP_PORT="$API_PORT" TM_WORKER_DELAY_MS="$(worker_delay)" \
     start_bg coordinator "$VENV/bin/tm" serve
   wait_for "API del coordinador en $API" 180 --watch coordinator curl -sf "$API/ready" ||
     die "El coordinador terminó al arrancar (ver $LOGS/coordinator.log)"
-}
-
-topology() {  # número de workers esperado
-  "$VENV/bin/python" -m tournament_management.cluster.ray_topology \
-    --address "ray://127.0.0.1:$CLIENT_PORT" --expected-workers "$1"
 }
 
 stop_one() {  # nombre: TERM al proceso y sus descendientes; KILL si no termina
@@ -153,13 +112,8 @@ stop_one() {  # nombre: TERM al proceso y sus descendientes; KILL si no termina
   rm -f "$RUN/$1.pid"
 }
 
-workers_running() { for f in "$RUN"/tm-worker-*.pid; do [[ -e "$f" ]] && basename "$f" .pid; done; }
-
 stop_all() {
   stop_one coordinator
-  for name in $(workers_running); do stop_one "$name"; done
-  stop_one head
-  clean_ray
   local bin
   bin=$(pg_bin)
   "$bin/pg_ctl" -D "$PGDATA_DIR" status >/dev/null 2>&1 &&
@@ -178,18 +132,12 @@ case "${1:-}" in
     [[ "$delay" =~ ^[0-9]+$ ]] && ((10#$delay <= 60000)) ||
       die "TM_WORKER_DELAY_MS debe ser un entero entre 0 y 60000."
     printf '%s\n' "$((10#$delay))" > "$RUN/worker_delay_ms"
-    clean_ray
-    head_start
-    for i in $(seq 1 "$WORKERS"); do worker_start "tm-worker-$i"; done
-    wait_for "$WORKERS workers registrados" 120 topology "$WORKERS"
     coordinator_start
     "$0" status
     ;;
   stop) stop_all ;;
   status)
-    for name in head $(workers_running) coordinator; do
-      printf '%-14s %s\n' "$name" "$(alive "$name" && echo "en marcha (pid $(cat "$RUN/$name.pid"))" || echo detenido)"
-    done
+    printf '%-14s %s\n' coordinator "$(alive coordinator && echo "en marcha (pid $(cat "$RUN/coordinator.pid"))" || echo detenido)"
     printf '%-14s %s\n' ready "$(curl -s -o /dev/null -w '%{http_code}' "$API/ready" || true)"
     printf '%-14s %s\n' workers "$(curl -s "$API/api/v1/workers" || true)"
     ;;
@@ -202,29 +150,14 @@ case "${1:-}" in
     rm -rf "$LOCAL_HOME"
     say "Datos locales borrados."
     ;;
-  add-worker) [[ -n "${2:-}" ]] || die "Uso: add-worker N"; worker_start "tm-worker-$2" ;;
-  kill) signal_tree KILL "${2:?nombre}"; rm -f "$RUN/$2.pid"; say "Matado $2" ;;
-  pause) signal_tree STOP "${2:?nombre}"; say "Pausado $2" ;;
-  resume) signal_tree CONT "${2:?nombre}"; say "Reanudado $2" ;;
-  restore)
-    name="${2:?nombre}"
-    case "$name" in
-      head) alive head || head_start ;;
-      coordinator) alive coordinator || coordinator_start ;;
-      *) worker_start "$name" ;;
+  kill|pause|resume|restore)
+    [[ "${2:-}" == coordinator ]] || die "Uso: $1 coordinator"
+    case "$1" in
+      kill) signal_tree KILL coordinator; rm -f "$RUN/coordinator.pid"; say "Matado coordinator" ;;
+      pause) signal_tree STOP coordinator; say "Pausado coordinator" ;;
+      resume) signal_tree CONT coordinator; say "Reanudado coordinator" ;;
+      restore) alive coordinator || coordinator_start ;;
     esac
     ;;
-  recover)
-    # Equivale al procedimiento de OPERATIONS.md tras perder el head: head nuevo,
-    # workers que se conectan a él y coordinador reiniciado.
-    names=$(workers_running); [[ -n "$names" ]] || names=$(seq -f 'tm-worker-%g' 1 "$WORKERS")
-    stop_one coordinator
-    for name in $names; do stop_one "$name"; done
-    stop_one head
-    clean_ray
-    head_start
-    for name in $names; do worker_start "$name"; done
-    coordinator_start
-    ;;
-  *) sed -n '2,10p' "$0"; exit 2 ;;
+  *) sed -n '2,8p' "$0"; exit 2 ;;
 esac

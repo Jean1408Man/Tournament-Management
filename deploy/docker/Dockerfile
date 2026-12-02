@@ -1,12 +1,12 @@
-# Dos imágenes (L2): `worker` para el head y los workers, sin PostgreSQL, y
-# `coordinator`, que lleva su base local. Las construye build-image.sh.
+# `worker` instala el paquete sin PostgreSQL; `coordinator` lo copia y añade su
+# base local (L2). build-image.sh solo construye `coordinator`: la imagen y el rol
+# del worker vuelven en la etapa 3 del plan de la Fase 2.
 FROM python:3.12.13-slim-trixie AS base
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     UV_PYTHON_DOWNLOADS=never \
     UV_LINK_MODE=copy \
-    RAY_USAGE_STATS_ENABLED=0 \
     PATH="/opt/tm/.venv/bin:$PATH" \
     TM_DATA_DIR=/var/lib/tm
 
@@ -37,13 +37,6 @@ RUN --mount=type=cache,id=tm-uv-cache,target=/root/.cache/uv \
 COPY bots/ ./bots/
 COPY deploy/docker/entrypoint.sh /usr/local/bin/tm-entrypoint
 RUN chmod 755 /usr/local/bin/tm-entrypoint
-ENTRYPOINT ["/usr/local/bin/tm-entrypoint"]
-CMD ["ray-worker"]
-
-# Metadatos al final: otra revisión Git no invalida herramientas ni dependencias.
-ARG TM_REVISION=unknown
-LABEL org.opencontainers.image.title="Tournament Management" \
-      org.opencontainers.image.revision=$TM_REVISION
 
 FROM base AS coordinator
 # PostgreSQL de Debian antes que el código: un cambio de código no lo descarga

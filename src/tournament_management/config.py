@@ -13,8 +13,6 @@ MAX_WORKER_DELAY_MS = 60_000
 @dataclass(frozen=True)
 class Settings:
     role: str = "coordinator"
-    backend: str = "local"
-    ray_address: str = "auto"
     http_host: str = "127.0.0.1"
     http_port: int = 8000
     data_dir: str = "./data"
@@ -28,8 +26,6 @@ class Settings:
     artifact_max_bytes: int = 1048576
     max_retries: int = 3
     retry_delay_ms: int = 1000
-    cancel_grace_ms: int = 5000
-    suspect_cooldown_ms: int = 45000
     capacity_wait_ms: int = 300000
     max_running_attempts: int = 64
     max_active_tournaments: int = 16
@@ -39,13 +35,11 @@ class Settings:
     worker_delay_ms: int = 0
 
     def __post_init__(self) -> None:
-        if self.role not in {"coordinator", "ray-head", "ray-worker"}:
-            raise ValueError("TM_ROLE debe ser coordinator, ray-head o ray-worker")
-        if self.backend not in {"local", "ray"}:
-            raise ValueError("TM_BACKEND debe ser local o ray")
+        if self.role != "coordinator":
+            raise ValueError("TM_ROLE debe ser coordinator")
         if self.log_level not in {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}:
             raise ValueError("TM_LOG_LEVEL inválido")
-        for name in ("ray_address", "http_host", "data_dir"):
+        for name in ("http_host", "data_dir"):
             if not getattr(self, name).strip():
                 raise ValueError(f"TM_{name.upper()} no puede estar vacío")
         if self.database_url and not self.database_url.startswith(("postgresql://", "postgres://")):
@@ -61,8 +55,6 @@ class Settings:
             "memory_limit_bytes",
             "output_limit_bytes",
             "artifact_max_bytes",
-            "cancel_grace_ms",
-            "suspect_cooldown_ms",
             "capacity_wait_ms",
             "max_running_attempts",
             "max_active_tournaments",
