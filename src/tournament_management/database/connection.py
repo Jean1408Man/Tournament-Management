@@ -13,6 +13,15 @@ def driver() -> Any:
     return psycopg, dict_row
 
 
+def connect(database_url: str) -> Any:
+    """Conexión sin autocommit para quien escribe su propio SQL (el nodo Raft)."""
+    psycopg, _ = driver()
+    try:
+        return psycopg.connect(database_url, connect_timeout=5)
+    except psycopg.Error as exc:
+        raise OSError("PostgreSQL no disponible") from exc
+
+
 def check_connection(database_url: str) -> None:
     """Falla temprano si PostgreSQL no está disponible o las credenciales no sirven."""
     psycopg, _ = driver()

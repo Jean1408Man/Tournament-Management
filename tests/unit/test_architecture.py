@@ -22,6 +22,7 @@ ALLOWED = {
     "database": {"database", "shared", "competitors", "tournaments", "events"},
     "api": {"api", "shared", "competitors", "tournaments", "execution", "events"},
     "verification": {"verification", "shared", "tournaments"},
+    "consensus": {"consensus", "shared", "api"},
 }
 HTTP = {"fastapi", "starlette", "pydantic", "uvicorn", "requests", "httpx"}
 DATABASE = {"psycopg", "sqlite3", "sqlalchemy"}

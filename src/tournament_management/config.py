@@ -33,6 +33,16 @@ class Settings:
     internal_token: str = ""
     artifact_download_timeout_ms: int = 10000
     worker_delay_ms: int = 0
+    # Raft: solo se activa con lista de miembros; sin ella, un coordinador solo.
+    node_id: str = ""
+    raft_members: str = ""
+    coordinator_token: str = ""
+    election_timeout_min_ms: int = 1500
+    election_timeout_max_ms: int = 3000
+    heartbeat_ms: int = 250
+    raft_batch_bytes: int = 4194304
+    raft_rpc_timeout_ms: int = 1000
+    propose_timeout_ms: int = 10000
 
     def __post_init__(self) -> None:
         if self.role != "coordinator":
@@ -59,9 +69,27 @@ class Settings:
             "max_running_attempts",
             "max_active_tournaments",
             "artifact_download_timeout_ms",
+            "election_timeout_min_ms",
+            "election_timeout_max_ms",
+            "heartbeat_ms",
+            "raft_batch_bytes",
+            "raft_rpc_timeout_ms",
+            "propose_timeout_ms",
         ):
             if getattr(self, name) <= 0:
                 raise ValueError(f"TM_{name.upper()} debe ser positivo")
+        if not 3 * self.heartbeat_ms <= self.election_timeout_min_ms < self.election_timeout_max_ms:
+            raise ValueError("Se requiere 3 x latido <= elección mínima < elección máxima")
+        if self.raft_members:
+            members = self.members
+            if len(members) < 3:
+                raise ValueError("TM_RAFT_MEMBERS necesita al menos 3 coordinadores")
+            if self.node_id not in members:
+                raise ValueError("TM_NODE_ID debe ser uno de los miembros de TM_RAFT_MEMBERS")
+            if len(self.coordinator_token) < 16:
+                raise ValueError("TM_COORDINATOR_TOKEN debe tener al menos 16 caracteres")
+            if not self.database_url:
+                raise ValueError("Raft requiere TM_DATABASE_URL")
         if not 0 <= self.worker_delay_ms <= MAX_WORKER_DELAY_MS:
             raise ValueError(f"TM_WORKER_DELAY_MS debe estar entre 0 y {MAX_WORKER_DELAY_MS}")
         if self.max_retries < 0 or self.retry_delay_ms < 0:
@@ -100,6 +128,17 @@ class Settings:
                     raise ValueError(f"TM_{name.upper()} debe ser un entero") from exc
             resolved[name] = value
         return cls(**resolved)
+
+    @property
+    def members(self) -> dict[str, str]:
+        """TM_RAFT_MEMBERS: id=http://host:puerto,... con todos, incluido este nodo."""
+        members: dict[str, str] = {}
+        for item in filter(None, (part.strip() for part in self.raft_members.split(","))):
+            name, _, url = (text.strip() for text in item.partition("="))
+            if not name or name in members or not url.startswith("http://"):
+                raise ValueError("TM_RAFT_MEMBERS debe ser id=http://host:puerto,... sin repetir")
+            members[name] = url.rstrip("/")
+        return members
 
     @property
     def data_path(self) -> Path:

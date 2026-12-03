@@ -147,7 +147,7 @@ def doctor(settings: Settings) -> None:
     from tournament_management.app import check_storage
 
     configuration = asdict(settings)
-    for secret in ("database_url", "internal_token"):
+    for secret in ("database_url", "internal_token", "coordinator_token"):
         if configuration[secret]:
             configuration[secret] = "[oculta]"
     report = {

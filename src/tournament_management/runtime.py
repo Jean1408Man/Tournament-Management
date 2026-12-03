@@ -1,6 +1,7 @@
 """Composición: el único lugar que elige base de datos, almacén y backend de ejecución."""
 
 import logging
+import os
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import fields
@@ -10,7 +11,10 @@ from tournament_management.api.services import ApiServices
 from tournament_management.competitors.artifact_store import FileArtifactStore
 from tournament_management.competitors.service import CompetitorService
 from tournament_management.config import Settings
-from tournament_management.database.connection import check_schema
+from tournament_management.consensus.node import RaftNode
+from tournament_management.consensus.storage import RaftStorage
+from tournament_management.consensus.transport import Peer
+from tournament_management.database.connection import check_schema, connect
 from tournament_management.database.unit_of_work import PostgresUnitOfWork
 from tournament_management.execution.backends.local import LocalExecution
 from tournament_management.execution.backends.registered import run_registered_match
@@ -31,6 +35,46 @@ def check_storage(settings: Settings, *, create: bool = False) -> None:
     with TemporaryFile(dir=path) as stream:
         stream.write(b"tm-storage-check")
         stream.flush()
+
+
+@contextmanager
+def raft_node(settings: Settings) -> Iterator[RaftNode | None]:
+    """Nodo Raft solo con lista de miembros; sin ella, un coordinador funciona solo."""
+    if not settings.raft_members:
+        yield None
+        return
+    storage = RaftStorage(lambda: connect(settings.database_url))
+    try:
+        storage.check_durable()
+        peers = {
+            name: Peer(url, settings.coordinator_token, settings.raft_rpc_timeout_ms)
+            for name, url in settings.members.items()
+            if name != settings.node_id
+        }
+        node = RaftNode(
+            settings.node_id,
+            peers,
+            storage,
+            token=settings.coordinator_token,
+            election_timeout_ms=(
+                settings.election_timeout_min_ms,
+                settings.election_timeout_max_ms,
+            ),
+            heartbeat_ms=settings.heartbeat_ms,
+            batch_bytes=settings.raft_batch_bytes,
+            propose_timeout_ms=settings.propose_timeout_ms,
+            # Un nodo sin datos en un clúster existente no hizo nada que limpiar:
+            # el proceso sale con 1 al momento (uvicorn convertiría SIGTERM en -15).
+            on_refused=lambda: os._exit(1),
+        )
+    except BaseException:
+        storage.close()
+        raise
+    node.start()
+    try:
+        yield node
+    finally:
+        node.stop()
 
 
 @contextmanager

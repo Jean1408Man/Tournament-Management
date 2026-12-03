@@ -11,8 +11,9 @@ from tournament_management.api.health import router as health_router
 from tournament_management.api.routes import router as api_router
 from tournament_management.competitors.api import internal_router as internal_artifacts_router
 from tournament_management.config import Settings
+from tournament_management.consensus.api import router as raft_router
 from tournament_management.database.connection import driver
-from tournament_management.runtime import application_services, readiness
+from tournament_management.runtime import application_services, raft_node, readiness
 from tournament_management.runtime import check_storage as check_storage
 
 logger = logging.getLogger(__name__)
@@ -28,11 +29,14 @@ def create_app(settings: Settings) -> FastAPI:
 
                 check_schema(settings.database_url)
                 logger.info("Conexión PostgreSQL comprobada")
-            with application_services(settings) as services:
+            # Raft arranca antes que los torneos y se para después.
+            with raft_node(settings) as raft, application_services(settings) as services:
+                app.state.raft = raft
                 app.state.services = services
                 logger.info("Servicio HTTP iniciado")
                 yield
         finally:
+            app.state.raft = None
             app.state.services = None
             logger.info("Servicio detenido limpiamente")
 
@@ -43,6 +47,7 @@ def create_app(settings: Settings) -> FastAPI:
         openapi_url="/api/v1/openapi.json",
     )
     app.state.services = None
+    app.state.raft = None
     app.state.package_version = __version__
     app.state.readiness = lambda: readiness(settings, app.state.services)
     install_error_handlers(app)
@@ -51,4 +56,5 @@ def create_app(settings: Settings) -> FastAPI:
     app.include_router(health_router)
     app.include_router(api_router)
     app.include_router(internal_artifacts_router)
+    app.include_router(raft_router)
     return app

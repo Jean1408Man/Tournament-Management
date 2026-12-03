@@ -44,6 +44,39 @@ def test_invalid_configuration(env):
         Settings.load({}, env)
 
 
+MEMBERS = "c1=http://a:8000,c2=http://b:8000,c3=http://c:8000"
+RAFT = {
+    "TM_NODE_ID": "c1",
+    "TM_RAFT_MEMBERS": MEMBERS,
+    "TM_COORDINATOR_TOKEN": "t" * 16,
+    "TM_DATABASE_URL": "postgresql:///tm",
+}
+
+
+def test_raft_members_include_this_node():
+    settings = Settings.load({}, RAFT)
+    assert settings.members == {"c1": "http://a:8000", "c2": "http://b:8000", "c3": "http://c:8000"}
+    assert Settings.load({}, {}).members == {}
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"TM_RAFT_MEMBERS": "c1=http://a:8000,c2=http://b:8000"},
+        {"TM_RAFT_MEMBERS": MEMBERS + ",c1=http://d:8000"},
+        {"TM_RAFT_MEMBERS": "c1=a:8000,c2=http://b:8000,c3=http://c:8000"},
+        {"TM_NODE_ID": "c9"},
+        {"TM_COORDINATOR_TOKEN": "corto"},
+        {"TM_DATABASE_URL": ""},
+        {"TM_HEARTBEAT_MS": "600"},
+        {"TM_ELECTION_TIMEOUT_MAX_MS": "1500"},
+    ],
+)
+def test_invalid_raft_configuration(change):
+    with pytest.raises(ValueError):
+        Settings.load({}, {**RAFT, **change})
+
+
 def test_cli_override_ignores_invalid_lower_priority_value():
     assert Settings.load({"http_port": "9000"}, {"TM_HTTP_PORT": "bad"}).http_port == 9000
 
