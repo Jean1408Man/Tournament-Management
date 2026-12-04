@@ -240,7 +240,13 @@ class RaftNode:
             self._stopped.wait(self._heartbeat)
 
     def _join(self) -> None:
-        """Nodo sin datos: solo entra si todos los demás siguen en el término 0."""
+        """Nodo sin datos: entra si una mayoría, contándose él, sigue en el término 0.
+
+        Si alguno ya pasó del término 0, el clúster existe y este nodo pudo haber
+        votado antes de perder su disco: se niega. Un miembro nuevo que llega
+        después de la primera elección es indistinguible de uno que perdió el
+        disco, así que también se niega: hay que recrear el clúster.
+        """
         while not self._stopped.is_set():
             replies = [peer.get("/internal/raft/status") for peer in self._peers.values()]
             terms = [reply.get("term") for reply in replies if isinstance(reply, dict)]
@@ -253,13 +259,13 @@ class RaftNode:
                 )
                 self._on_refused()
                 return
-            if len(terms) == len(self._peers):
+            if 1 + len(terms) >= self._majority:
                 with self._lock:
                     self._role = FOLLOWER
                     self._reset_deadline()
-                logger.info("Clúster nuevo: todos los miembros siguen en el término 0")
+                logger.info("Clúster nuevo: una mayoría de miembros sigue en el término 0")
                 return
-            # Mientras falte alguno, ni vota ni se presenta.
+            # Mientras no responda una mayoría, ni vota ni se presenta.
             self._stopped.wait(self._heartbeat)
 
     def _tick_loop(self) -> None:

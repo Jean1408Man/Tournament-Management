@@ -5,20 +5,20 @@ require_docker
 command -v timeout >/dev/null || die "Se requiere timeout (GNU coreutils)."
 [[ "$TM_ARTIFACT_MAX_BYTES" =~ ^[1-9][0-9]*$ ]] || die "TM_ARTIFACT_MAX_BYTES debe ser positivo."
 [[ "$TM_START_TIMEOUT" =~ ^[1-9][0-9]*$ ]] || die "TM_START_TIMEOUT debe ser positivo."
-# Token de la descarga interna de bots: nuevo en cada arranque salvo que ya esté
-# exportado. No se guarda en .env; lo usarán los workers de la etapa 3.
-if [[ -z "${TM_INTERNAL_TOKEN:-}" ]]; then
-  TM_INTERNAL_TOKEN="$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
-fi
-[[ "$TM_INTERNAL_TOKEN" =~ ^[A-Za-z0-9]{16,}$ ]] ||
-  die "TM_INTERNAL_TOKEN debe tener al menos 16 letras o números."
+for key in TM_INTERNAL_TOKEN TM_COORDINATOR_TOKEN; do
+  if [[ -z "${!key:-}" ]]; then
+    printf -v "$key" '%s' "$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
+  fi
+  [[ "${!key}" =~ ^[A-Za-z0-9]{16,}$ ]] || die "$key debe tener al menos 16 letras o números."
+done
 coordinator_image_id="$(docker image inspect --format '{{.Id}}' "$TM_COORDINATOR_IMAGE")" ||
   die "Imagen del coordinador ausente. Ejecuta bash deploy/docker/build-image.sh."
-if docker container inspect tm-coordinator >/dev/null 2>&1; then
-  die "Ya existe tm-coordinator. Revisa el clúster y usa stop-cluster.sh antes de recrearlo."
-fi
-# Restos de la Fase 1 (head del clúster, base aparte): se retiran primero.
-for name in tm-head tm-postgres; do
+for name in "${TM_CONTAINERS[@]}"; do
+  if docker container inspect "$name" >/dev/null 2>&1; then
+    die "Ya existe $name. Revisa el clúster y usa stop-cluster.sh antes de recrearlo."
+  fi
+done
+for name in tm-coordinator tm-head tm-postgres; do
   if docker container inspect "$name" >/dev/null 2>&1; then
     die "Queda $name de una versión anterior. Retíralo con stop-cluster.sh."
   fi
@@ -30,13 +30,14 @@ if docker network inspect tm-net >/dev/null 2>&1; then
 else
   docker network create --driver bridge --label "$TM_LABEL_KEY=$TM_LABEL_VALUE" tm-net
 fi
-# Estado, base y bots del coordinador, cada uno en su volumen.
-for volume in tm-state tm-postgres-data tm-artifacts; do
-  if docker volume inspect "$volume" >/dev/null 2>&1; then
-    owned volume "$volume"
-  else
-    docker volume create --label "$TM_LABEL_KEY=$TM_LABEL_VALUE" "$volume"
-  fi
+for ((i = 1; i <= ${#TM_CONTAINERS[@]}; i++)); do
+  for volume in "tm-state-$i" "tm-postgres-data-$i" "tm-artifacts-$i"; do
+    if docker volume inspect "$volume" >/dev/null 2>&1; then
+      owned volume "$volume"
+    else
+      docker volume create --label "$TM_LABEL_KEY=$TM_LABEL_VALUE" "$volume"
+    fi
+  done
 done
 
 trap 'status=$?; printf "Arranque falló (código %s), línea %s: %s\n" "$status" "$LINENO" "$BASH_COMMAND" >&2; diagnostics; exit "$status"' ERR
@@ -46,17 +47,33 @@ limits=()
 for key in TM_MAX_RUNNING_ATTEMPTS TM_MAX_ACTIVE_TOURNAMENTS; do
   if [[ -n "${!key:-}" ]]; then limits+=(--env "$key=${!key}"); fi
 done
-# PostgreSQL corre dentro del coordinador, solo por socket y sin puerto: la
-# imagen fija TM_DATABASE_URL y la ruta de datos. 2 CPU y 2 GiB porque la base
-# comparte el contenedor con la API y el coordinador (L5).
-docker run "${TM_RUN_BASE[@]}" "${limits[@]}" --name tm-coordinator --hostname tm-coordinator \
-  --cpus 2 --memory 2g --publish "127.0.0.1:${TM_API_PORT:-8000}:8000" \
-  --mount source=tm-state,target=/var/lib/tm \
-  --mount source=tm-artifacts,target=/var/lib/tm/artifacts \
-  --mount source=tm-postgres-data,target=/var/lib/postgresql/data \
-  --env TM_HTTP_HOST=0.0.0.0 \
-  --env "TM_INTERNAL_TOKEN=$TM_INTERNAL_TOKEN" --env "TM_WORKER_DELAY_MS=$TM_WORKER_DELAY_MS" \
-  "$coordinator_image_id" coordinator
-wait_for "API del coordinador" docker exec tm-coordinator python -c \
-  'import urllib.request; urllib.request.urlopen("http://127.0.0.1:8000/health", timeout=2).read()'
+members=""
+for ((i = 1; i <= ${#TM_CONTAINERS[@]}; i++)); do
+  members+="${members:+,}c$i=http://tm-coordinator-$i:8000"
+done
+# Los tres se lanzan seguidos: un miembro vacío que llega después de la primera
+# elección se niega a unirse. PostgreSQL corre dentro de cada coordinador, solo
+# por socket y sin puerto: la imagen fija TM_DATABASE_URL y la ruta de datos.
+# 2 CPU y 2 GiB porque la base comparte el contenedor con la API (L5). Solo se
+# publica el puerto del coordinador 1: los torneos aún son de cada coordinador.
+for ((i = 1; i <= ${#TM_CONTAINERS[@]}; i++)); do
+  publish=()
+  if ((i == 1)); then publish=(--publish "127.0.0.1:${TM_API_PORT:-8000}:8000"); fi
+  docker run "${TM_RUN_BASE[@]}" "${limits[@]}" "${publish[@]}" \
+    --name "tm-coordinator-$i" --hostname "tm-coordinator-$i" --cpus 2 --memory 2g \
+    --mount "source=tm-state-$i,target=/var/lib/tm" \
+    --mount "source=tm-artifacts-$i,target=/var/lib/tm/artifacts" \
+    --mount "source=tm-postgres-data-$i,target=/var/lib/postgresql/data" \
+    --env TM_HTTP_HOST=0.0.0.0 --env "TM_NODE_ID=c$i" --env "TM_RAFT_MEMBERS=$members" \
+    --env "TM_COORDINATOR_TOKEN=$TM_COORDINATOR_TOKEN" \
+    --env "TM_INTERNAL_TOKEN=$TM_INTERNAL_TOKEN" --env "TM_WORKER_DELAY_MS=$TM_WORKER_DELAY_MS" \
+    "$coordinator_image_id" coordinator
+done
+for name in "${TM_CONTAINERS[@]}"; do
+  wait_for "API de $name" docker exec "$name" python -c \
+    'import urllib.request; urllib.request.urlopen("http://127.0.0.1:8000/health", timeout=2).read()'
+done
+wait_for "líder de Raft" docker exec tm-coordinator-1 python -c 'import json, sys, urllib.request
+s = json.load(urllib.request.urlopen("http://127.0.0.1:8000/internal/raft/status", timeout=2))
+sys.exit(0 if s["leader_id"] else 1)'
 bash "$TM_SCRIPT_DIR/cluster-status.sh"

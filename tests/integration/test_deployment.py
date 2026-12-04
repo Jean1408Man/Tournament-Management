@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
+COORDINATORS = ["tm-coordinator-1", "tm-coordinator-2", "tm-coordinator-3"]
 
 
 @pytest.fixture
@@ -90,9 +91,13 @@ def test_status_checks_the_local_database_and_runs_doctor(fake_commands):
     )
     assert result.returncode == 0, result.stderr
     commands = [json.loads(line)[1:] for line in calls.read_text().splitlines()]
-    assert ["exec", "tm-coordinator", "pg_isready", "-h", "/run/postgresql", "-U", "tm",
-            "-d", "tournament_management"] in commands
-    assert ["exec", "tm-coordinator", "tm", "doctor", "--http-host", "0.0.0.0"] in commands
+    for name in COORDINATORS:
+        assert ["exec", name, "pg_isready", "-h", "/run/postgresql", "-U", "tm",
+                "-d", "tournament_management"] in commands
+        # El rol y el término de cada uno, por la consulta de estado sin token.
+        assert any(args[:3] == ["exec", name, "python"] and "/internal/raft/status" in args[-1]
+                   for args in commands)
+    assert ["exec", "tm-coordinator-1", "tm", "doctor", "--http-host", "0.0.0.0"] in commands
 
 
 def test_dotenv_read_as_data_and_environment_wins(fake_commands, tmp_path):
@@ -130,8 +135,10 @@ def test_stop_uses_timeout_and_preserves_volume(fake_commands):
     assert result.returncode == 0, result.stderr
     commands = [json.loads(line)[1:] for line in calls.read_text().splitlines()]
     stops = [args for args in commands if args[0] == "stop"]
-    # tm-head y tm-postgres solo pueden quedar de versiones anteriores.
-    assert [args[-1] for args in stops] == ["tm-coordinator", "tm-head", "tm-postgres"]
+    # tm-coordinator, tm-head y tm-postgres solo pueden quedar de versiones anteriores.
+    assert [args[-1] for args in stops] == [
+        *COORDINATORS, "tm-coordinator", "tm-head", "tm-postgres",
+    ]
     assert all(args[1:3] == ["--timeout", "20"] for args in stops)
     assert not any(args[0] in {"volume", "network"} for args in commands)
 
@@ -156,24 +163,36 @@ def env_value(args, name):
     return values[0] if values else None
 
 
-def test_start_runs_only_the_coordinator_with_its_database(fake_commands):
+def test_start_runs_three_raft_coordinators_each_with_its_database(fake_commands):
     runs = start_runs(fake_commands)
-    assert runs.keys() == {"tm-coordinator"}
-    coordinator = runs["tm-coordinator"]
-    assert coordinator[coordinator.index("--cpus") + 1] == "2"
-    assert coordinator[coordinator.index("--memory") + 1] == "2g"
-    assert "source=tm-postgres-data,target=/var/lib/postgresql/data" in coordinator
-    assert "source=tm-artifacts,target=/var/lib/tm/artifacts" in coordinator
-    # La URL de la base la fija la imagen del coordinador: no viaja en el arranque.
-    assert env_value(coordinator, "TM_DATABASE_URL") is None
-    token = env_value(coordinator, "TM_INTERNAL_TOKEN")
+    assert list(runs) == COORDINATORS
+    members = "c1=http://tm-coordinator-1:8000,c2=http://tm-coordinator-2:8000," \
+        "c3=http://tm-coordinator-3:8000"
+    token = env_value(runs["tm-coordinator-1"], "TM_COORDINATOR_TOKEN")
     assert token and len(token) >= 16
+    for i, name in enumerate(COORDINATORS, start=1):
+        coordinator = runs[name]
+        assert coordinator[coordinator.index("--cpus") + 1] == "2"
+        assert coordinator[coordinator.index("--memory") + 1] == "2g"
+        assert f"source=tm-postgres-data-{i},target=/var/lib/postgresql/data" in coordinator
+        assert f"source=tm-artifacts-{i},target=/var/lib/tm/artifacts" in coordinator
+        assert f"source=tm-state-{i},target=/var/lib/tm" in coordinator
+        # La URL de la base la fija la imagen del coordinador: no viaja en el arranque.
+        assert env_value(coordinator, "TM_DATABASE_URL") is None
+        assert env_value(coordinator, "TM_NODE_ID") == f"c{i}"
+        assert env_value(coordinator, "TM_RAFT_MEMBERS") == members
+        assert env_value(coordinator, "TM_COORDINATOR_TOKEN") == token
+        # Solo el coordinador 1 publica su puerto: los torneos aún son de cada uno.
+        assert ("--publish" in coordinator) == (i == 1)
     commands = [json.loads(line)[1:] for line in fake_commands[1].read_text().splitlines()]
     images = [args[-1] for args in commands if args[:2] == ["image", "inspect"]]
     assert images == ["tournament-management:step-1.5-coordinator"]
+    # Los volúmenes del coordinador único de antes no se tocan.
+    volumes = [args[-1] for args in commands if args[:2] == ["volume", "create"]]
+    assert not {"tm-state", "tm-postgres-data", "tm-artifacts"} & set(volumes)
 
 
-@pytest.mark.parametrize("leftover", ["tm-postgres", "tm-head"])
+@pytest.mark.parametrize("leftover", ["tm-postgres", "tm-head", "tm-coordinator"])
 def test_start_refuses_while_old_containers_exist(fake_commands, leftover):
     env, calls = fake_commands
     env.update(TEST_OWNED="1", TEST_START="1", TEST_PRESENT=leftover)
@@ -214,14 +233,15 @@ def test_only_the_coordinator_image_installs_postgresql():
     assert "postgresql" not in stages["worker"].lower()
 
 
-def test_start_generates_a_new_token_unless_exported(fake_commands, tmp_path):
-    first = env_value(start_runs(fake_commands)["tm-coordinator"], "TM_INTERNAL_TOKEN")
+@pytest.mark.parametrize("key", ["TM_INTERNAL_TOKEN", "TM_COORDINATOR_TOKEN"])
+def test_start_generates_new_tokens_unless_exported(fake_commands, tmp_path, key):
+    first = env_value(start_runs(fake_commands)["tm-coordinator-1"], key)
     (tmp_path / "calls").unlink()
-    second = env_value(start_runs(fake_commands)["tm-coordinator"], "TM_INTERNAL_TOKEN")
+    second = env_value(start_runs(fake_commands)["tm-coordinator-1"], key)
     assert first != second
     (tmp_path / "calls").unlink()
-    fixed = start_runs(fake_commands, TM_INTERNAL_TOKEN="a" * 32)["tm-coordinator"]
-    assert env_value(fixed, "TM_INTERNAL_TOKEN") == "a" * 32
+    fixed = start_runs(fake_commands, **{key: "a" * 32})["tm-coordinator-2"]
+    assert env_value(fixed, key) == "a" * 32
 
 
 @pytest.fixture

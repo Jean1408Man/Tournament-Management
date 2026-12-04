@@ -26,7 +26,7 @@ TM_IMAGE="${TM_IMAGE:-tournament-management:step-1.5}"
 TM_COORDINATOR_IMAGE="${TM_IMAGE}-coordinator"
 TM_LABEL_KEY="org.tournament-management.project"
 TM_LABEL_VALUE="tournament-management"
-TM_CONTAINERS=(tm-coordinator)
+TM_CONTAINERS=(tm-coordinator-1 tm-coordinator-2 tm-coordinator-3)
 TM_START_TIMEOUT="${TM_START_TIMEOUT:-180}"
 TM_ARTIFACT_MAX_BYTES="${TM_ARTIFACT_MAX_BYTES:-1048576}"
 # Espera de laboratorio antes de cada partida (0 = ninguna, máx. 60 s); sin
@@ -68,6 +68,13 @@ diagnostics() {
       docker logs --tail 40 "$name" >&2 || true
     fi
   done
+}
+
+# Estado Raft de un coordinador (consulta interna sin token), en una línea.
+raft_status() {
+  docker exec "$1" python -c 'import json, urllib.request
+s = json.load(urllib.request.urlopen("http://127.0.0.1:8000/internal/raft/status", timeout=2))
+print(" ".join(f"{k}={s[k]}" for k in ("node_id", "role", "term", "leader_id", "commit_index", "last_applied")))'
 }
 
 wait_for() {

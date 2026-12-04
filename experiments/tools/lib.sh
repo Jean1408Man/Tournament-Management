@@ -160,11 +160,10 @@ verify_evidence() {  # tm verify sobre todo lo guardado; informe en verify.json
 }
 
 # --- Acciones sobre el clúster: Docker o local (deploy/local/local-cluster.sh) ---
-# Se detecta solo: Docker si el contenedor tm-coordinator está en marcha; si no,
-# local. TM_SCENARIO_MODE=docker|local lo fuerza.
+COORDINATOR="${TM_COORDINATOR:-tm-coordinator-1}"
 MODE="${TM_SCENARIO_MODE:-}"
 if [[ -z "$MODE" ]]; then
-  if [[ "$(docker container inspect --format '{{.State.Running}}' tm-coordinator 2>/dev/null)" == true ]]; then
+  if [[ "$(docker container inspect --format '{{.State.Running}}' "$COORDINATOR" 2>/dev/null)" == true ]]; then
     MODE=docker
   else
     MODE=local
@@ -177,7 +176,7 @@ LOCAL_DB="postgresql:///tournament_management?host=$LOCAL_HOME/run&port=${TM_LOC
 
 coordinator_freeze() {  
   if [[ $MODE == docker ]]; then
-    MSYS_NO_PATHCONV=1 docker exec tm-coordinator python -c '
+    MSYS_NO_PATHCONV=1 docker exec "$COORDINATOR" python -c '
 import os, signal
 for pid in filter(str.isdigit, os.listdir("/proc")):
     try:
@@ -191,11 +190,11 @@ for pid in filter(str.isdigit, os.listdir("/proc")):
   fi
 }
 coordinator_kill() {
-  if [[ $MODE == docker ]]; then docker kill --signal KILL tm-coordinator >/dev/null; else $LOCAL_CLUSTER kill coordinator >/dev/null; fi
+  if [[ $MODE == docker ]]; then docker kill --signal KILL "$COORDINATOR" >/dev/null; else $LOCAL_CLUSTER kill coordinator >/dev/null; fi
 }
 coordinator_restore() {  # arranca el coordinador y espera /ready 200; imprime los segundos
   local start=$SECONDS
-  if [[ $MODE == docker ]]; then docker start tm-coordinator >/dev/null; else $LOCAL_CLUSTER restore coordinator >/dev/null; fi
+  if [[ $MODE == docker ]]; then docker start "$COORDINATOR" >/dev/null; else $LOCAL_CLUSTER restore coordinator >/dev/null; fi
   while ((SECONDS - start < 180)); do
     curl -sf --max-time 5 "$API/ready" >/dev/null && { echo $((SECONDS - start)); return 0; }
     sleep 1
@@ -204,7 +203,7 @@ coordinator_restore() {  # arranca el coordinador y espera /ready 200; imprime l
 }
 db_scalar() {  
   if [[ $MODE == docker ]]; then
-    MSYS_NO_PATHCONV=1 docker exec tm-coordinator psql -h /run/postgresql -U tm \
+    MSYS_NO_PATHCONV=1 docker exec "$COORDINATOR" psql -h /run/postgresql -U tm \
       -d tournament_management -Atc "$1"
   else
     "$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -1)/psql" "$LOCAL_DB" -Atc "$1"

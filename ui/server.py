@@ -35,7 +35,7 @@ LOCAL_HOME = Path(os.environ.get(
 LOCAL_DB = (f"postgresql:///tournament_management?host={LOCAL_HOME}/run"
             f"&port={os.environ.get('TM_LOCAL_PG_PORT', '5433')}&user=tm")
 MAX_WORKER = 16
-LOG_SOURCE = re.compile(r"^(coordinator|head|tm-worker-\d{1,2})$")
+LOG_SOURCE = re.compile(r"^(coordinator(-\d)?|head|tm-worker-\d{1,2})$")
 TOURNAMENT_ID = re.compile(r"^[A-Za-z0-9._:-]{1,200}$")
 RESULTS_LINE = re.compile(r"resultados en (experiments/results/[^\s)]+)")
 
@@ -57,7 +57,7 @@ def detect_mode() -> str:
     try:
         out = subprocess.run(
             ["docker", "container", "inspect", "--format", "{{.State.Running}}",
-             "tm-coordinator"], capture_output=True, text=True, timeout=10)
+             "tm-coordinator-1"], capture_output=True, text=True, timeout=10)
         if out.stdout.strip() == "true":
             return "docker"
         available = subprocess.run(["docker", "info", "--format", "{{.ServerVersion}}"],
@@ -274,7 +274,7 @@ def warning(mode: str) -> str:
                     "WSL, arranca el panel dentro de WSL con TM_UI_MODE=local.")
         running = subprocess.run(
             ["docker", "container", "inspect", "--format", "{{.State.Running}}",
-             "tm-coordinator"], capture_output=True, text=True, timeout=10)
+             "tm-coordinator-1"], capture_output=True, text=True, timeout=10)
         if running.stdout.strip() != "true":
             return ("Clúster Docker apagado. Pulsa Arrancar; si quedaron contenedores "
                     "detenidos, usa primero Parar para retirarlos.")
@@ -371,7 +371,7 @@ def query(mode: str, sql: str) -> object:
     """Consulta de solo lectura (como db_scalar de lib.sh) que devuelve un JSON."""
     readonly = "-c default_transaction_read_only=on"
     if mode == "docker":
-        argv = ["docker", "exec", "-e", f"PGOPTIONS={readonly}", "tm-coordinator",
+        argv = ["docker", "exec", "-e", f"PGOPTIONS={readonly}", "tm-coordinator-1",
                 "psql", "-h", "/run/postgresql", "-U", "tm", "-d", "tournament_management",
                 "-Atc", sql]
         env = None
@@ -395,7 +395,7 @@ def log_sources(mode: str) -> list[str]:
     if mode == "docker":
         out = subprocess.run(["docker", "ps", "-a", "--filter", "name=tm-", "--format",
                               "{{.Names}}"], capture_output=True, text=True, timeout=10)
-        names = [n.removeprefix("tm-") if n in ("tm-coordinator", "tm-head") else n
+        names = [n.removeprefix("tm-") if n.startswith("tm-coordinator") or n == "tm-head" else n
                  for n in out.stdout.split()]
     else:
         names = [p.stem for p in (LOCAL_HOME / "logs").glob("*.log")]
@@ -582,7 +582,8 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError("origen de logs no válido")
         self.start_sse()
         if self.mode == "docker":
-            name = f"tm-{source}" if source in ("coordinator", "head") else source
+            prefixed = source.startswith("coordinator") or source == "head"
+            name = f"tm-{source}" if prefixed else source
             process = subprocess.Popen(
                 ["docker", "logs", "-f", "--tail", "200", name], stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
