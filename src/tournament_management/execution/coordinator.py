@@ -47,7 +47,10 @@ class TournamentCoordinator:
         backend: ExecutionBackend,
         results: PersistentTournamentService,
         policy: ExecutionPolicy,
+        *,
+        lost_detail: str = "coordinator_restart",
     ) -> None:
+        self.lost_detail = lost_detail
         self.work_factory = work_factory
         self.backend = backend
         self.results = results
@@ -71,14 +74,14 @@ class TournamentCoordinator:
     def healthy(self) -> bool:
         return self._thread.is_alive() and not self._failed and not self.stopping.is_set()
 
-    def start(self, *, recover: bool = True) -> None:
-        if recover:
-            identifiers = StartupRecovery(
-                self.work_factory, max_retries=self.policy.max_retries, results=self.results
-            ).recover()
-            for tournament_id in identifiers:
-                self.enqueue(tournament_id)
-            logger.info("Recuperación completada: %s torneos pendientes", len(identifiers))
+    def start(self) -> None:
+        identifiers = StartupRecovery(
+            self.work_factory, max_retries=self.policy.max_retries, results=self.results,
+            detail=self.lost_detail,
+        ).recover()
+        for tournament_id in identifiers:
+            self.enqueue(tournament_id)
+        logger.info("Recuperación completada: %s torneos pendientes", len(identifiers))
         self._thread.start()
 
     def enqueue(self, tournament_id: str) -> None:
@@ -117,6 +120,8 @@ class TournamentCoordinator:
         except Exception:
             # Sin commit no hay acuse. Ante un fallo inesperado se deja de
             # admitir trabajo y /ready da 503; no se inventa una resolución.
+            # Con Raft también llega aquí un líder depuesto (su propuesta falla):
+            # decide el vigilante de liderazgo de runtime.py.
             self._failed = True
             logger.exception("Coordinador detenido por fallo de ejecución o persistencia")
 

@@ -720,7 +720,7 @@
   },
   "info": {
     "title": "Tournament Management API",
-    "version": "1.1.0"
+    "version": "1.2.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -873,7 +873,15 @@
                 }
               }
             },
-            "description": "Service Unavailable"
+            "description": "No disponible por ahora: almacenamiento, ejecución, artefacto o sin líder confirmado",
+            "headers": {
+              "Retry-After": {
+                "description": "Segundos de espera sugeridos",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
           }
         },
         "summary": "Register",
@@ -978,7 +986,15 @@
                 }
               }
             },
-            "description": "Service Unavailable"
+            "description": "No disponible por ahora: almacenamiento, ejecución, artefacto o sin líder confirmado",
+            "headers": {
+              "Retry-After": {
+                "description": "Segundos de espera sugeridos",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
           }
         },
         "summary": "Get Competitor",
@@ -1111,7 +1127,15 @@
                 }
               }
             },
-            "description": "Service Unavailable"
+            "description": "No disponible por ahora: almacenamiento, ejecución, artefacto o sin líder confirmado",
+            "headers": {
+              "Retry-After": {
+                "description": "Segundos de espera sugeridos",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
           }
         },
         "summary": "Create",
@@ -1216,7 +1240,15 @@
                 }
               }
             },
-            "description": "Service Unavailable"
+            "description": "No disponible por ahora: almacenamiento, ejecución, artefacto o sin líder confirmado",
+            "headers": {
+              "Retry-After": {
+                "description": "Segundos de espera sugeridos",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
           }
         },
         "summary": "Get",
@@ -1321,7 +1353,15 @@
                 }
               }
             },
-            "description": "Service Unavailable"
+            "description": "No disponible por ahora: almacenamiento, ejecución, artefacto o sin líder confirmado",
+            "headers": {
+              "Retry-After": {
+                "description": "Segundos de espera sugeridos",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
           }
         },
         "summary": "Cancel",
@@ -1455,7 +1495,15 @@
                 }
               }
             },
-            "description": "Service Unavailable"
+            "description": "No disponible por ahora: almacenamiento, ejecución, artefacto o sin líder confirmado",
+            "headers": {
+              "Retry-After": {
+                "description": "Segundos de espera sugeridos",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
           }
         },
         "summary": "Events",
@@ -1583,7 +1631,15 @@
                 }
               }
             },
-            "description": "Service Unavailable"
+            "description": "No disponible por ahora: almacenamiento, ejecución, artefacto o sin líder confirmado",
+            "headers": {
+              "Retry-After": {
+                "description": "Segundos de espera sugeridos",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
           }
         },
         "summary": "Matches",
@@ -1678,7 +1734,15 @@
                 }
               }
             },
-            "description": "Service Unavailable"
+            "description": "No disponible por ahora: almacenamiento, ejecución, artefacto o sin líder confirmado",
+            "headers": {
+              "Retry-After": {
+                "description": "Segundos de espera sugeridos",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
           }
         },
         "summary": "Workers",

@@ -30,8 +30,8 @@ def test_leader_is_elected_and_entries_reach_all_three(raft_cluster, dump):
     assert len(tables[0]["competitors"]) == 5
     assert tables[0] == tables[1] == tables[2]
     follower = next(name for name in ("c1", "c2", "c3") if name != leader)
-    status, body = raft_cluster.command(follower, "seguidor")
-    assert (status, body["error"]["code"]) == (503, "storage_unavailable")
+    assert raft_cluster.command(follower, "seguidor")[0] == 201
+    assert commands_in(raft_cluster.wait_same_log())[-1] == "seguidor"
 
 
 def test_killing_the_leader_elects_another_and_keeps_what_was_committed(raft_cluster):

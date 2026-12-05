@@ -72,3 +72,6 @@ cuerpos subidos.
 - 422: campos, tipos o código del bot inválidos.
 - 429: sobrecarga (ver arriba).
 - 503: base, artefacto o ejecución no disponibles.
+
+Desde la 1.2.0, todo 503 lleva `Retry-After`. Los 503 por falta de líder y el
+motivo `leader_changed` de `stream.error` 

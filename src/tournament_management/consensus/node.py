@@ -93,6 +93,8 @@ class RaftNode:
         # Resultado de aplicar las entradas que propuso este nodo y que alguien espera.
         self._waiting: set[int] = set()
         self._results: dict[int, Any] = {}
+        # La última vuelta del hilo de aplicación falló: repite una entrada que no pasa.
+        self._apply_failing = False
         self._deadline = 0.0
         self._reset_deadline()
         self._next = dict.fromkeys(peers, 1)
@@ -135,6 +137,7 @@ class RaftNode:
                 "last_applied": self._applied,
                 "last_index": len(self._terms),
                 "leader_ready": self._leader_ready(),
+                "apply_failing": self._apply_failing,
             }
 
     # --- Mensajes que llegan de otros coordinadores ---
@@ -461,7 +464,14 @@ class RaftNode:
 
     def _apply_loop(self) -> None:
         while not self._stopped.is_set():
-            self._guarded(self._apply_committed)
+            try:
+                self._apply_committed()
+                self._apply_failing = False
+            except Exception:
+                # Nunca se salta una entrada: se repite la misma hasta que pase.
+                self._apply_failing = True
+                logger.exception("Error al aplicar una entrada confirmada; se reintenta")
+                self._stopped.wait(self._heartbeat)
 
     def _apply_committed(self) -> None:
         with self._lock:

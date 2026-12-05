@@ -26,7 +26,10 @@ def test_failed_startup_closes_backend_without_starting_execution(tmp_path, monk
     settings = Settings(database_url="postgresql://unused/test", data_dir=str(tmp_path))
     with pytest.raises(OSError, match="injected startup recovery failure"):
         # Un grupo de uno ya elegido: recupera al arrancar.
-        raft = SimpleNamespace(propose=None, status=lambda: {"leader_ready": True})
+        raft = SimpleNamespace(
+            propose=None,
+            status=lambda: {"role": "leader", "term": 1, "leader_ready": True},
+        )
         with application_services(settings, raft):
             pytest.fail("Un arranque sin recuperación confirmada no puede atender trabajo")
     assert len(closed) == 1

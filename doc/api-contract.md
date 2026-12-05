@@ -159,3 +159,27 @@ salud.
 
 `/internal/artifacts/{hash}`, que usan los workers para descargar los bots con
 un token, no forma parte del contrato.
+
+## Versión 1.2.0 (Fase 2;)
+
+Solo añade cosas a la 1.1.0; nada de lo anterior cambia de forma.
+
+- **`Retry-After` en todo 503,** en segundos. Hoy solo lo lleva el 429.
+- **Sin líder o sin confirmar a tiempo,** cualquier coordinador responde 503:
+  - con `storage_unavailable` en general;
+  - con `execution_unavailable` al crear un torneo en un líder cuyo bucle del
+    coordinador aún no arrancó.
+  - El cliente repite con la misma `Idempotency-Key`, en ese coordinador o en
+    otro.
+- **`stream.error` con un motivo nuevo:** `{"code":"leader_changed"}`, cuando el
+  coordinador que servía el flujo deja de ser líder o cae a mitad. El cliente
+  reconecta con su último ID en cualquier coordinador.
+- **`/ready` por nodo:** cada coordinador responde por su propio estado y no por
+  si el grupo tiene líder. `checks` gana la clave `consensus`, que es `ready`
+  salvo cuando su nodo Raft espera para unirse al grupo o no consigue aplicar
+  una entrada confirmada. En un seguidor, `execution` está `ready`, porque el
+  bucle del coordinador solo trabaja en el líder.
+- **`attempt.lost` con un motivo nuevo:** `leader_changed`, cuando el
+  coordinador que pasa a ser líder da por perdidas las partidas que estaban en
+  curso con el anterior.
+- **`/workers`** responde, desde cualquier coordinador, lo que ve el líder.

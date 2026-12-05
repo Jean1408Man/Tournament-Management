@@ -16,7 +16,10 @@ ROOT = Path(__file__).resolve().parents[2]
 def test_versioned_openapi_matches_application():
     contract = json.loads((ROOT / "contracts" / "openapi-v1.json").read_text())
     assert contract == create_app(Settings()).openapi()
-    assert contract["info"]["version"] == "1.1.0"
+    assert contract["info"]["version"] == "1.2.0"
+    for name, path in contract["paths"].items():
+        for operation in path.values() if name.startswith("/api/v1/") else ():
+            assert "Retry-After" in operation["responses"]["503"]["headers"]
     overload = contract["paths"]["/api/v1/tournaments"]["post"]["responses"]["429"]
     assert "Retry-After" in overload["headers"]
     upload = contract["paths"]["/api/v1/competitors"]["post"]

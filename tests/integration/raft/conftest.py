@@ -77,7 +77,7 @@ class RaftCluster:
 
     # --- Procesos ---
 
-    def start(self, name: str) -> None:
+    def start(self, name: str, **extra: str) -> None:
         env = {key: value for key, value in os.environ.items() if not key.startswith("TM_")}
         env.update(
             TM_NODE_ID=name,
@@ -89,6 +89,8 @@ class RaftCluster:
             TM_DATA_DIR=str(self.root / f"data-{name}"),
             # Plazo corto para que una orden sin mayoría falle pronto en las pruebas.
             TM_PROPOSE_TIMEOUT_MS="4000",
+            TM_RETRY_DELAY_MS="0",
+            **extra,
         )
         stream = (self.root / f"{name}.log").open("a")
         self.processes[name] = subprocess.Popen(
@@ -96,9 +98,9 @@ class RaftCluster:
             env=env, stdout=stream, stderr=stream,
         )
 
-    def start_all(self) -> None:
+    def start_all(self, **extra: str) -> None:
         for name in NAMES:
-            self.start(name)
+            self.start(name, **extra)
 
     def kill(self, name: str) -> None:
         process = self.processes[name]
@@ -137,11 +139,12 @@ class RaftCluster:
             return None
 
     def command(self, name: str, label: str) -> tuple[int, dict]:
-        """Una escritura real: registrar en ese nodo un bot con ese identificador."""
+        """Una escritura real: registrar en ese nodo un bot jugable con ese identificador."""
         query = f"name={label}&filename=bot.py&competitor_id={label}"
+        source = (Path(__file__).resolve().parents[3] / "bots" / "optimal.py").read_bytes()
         request = Request(
             f"http://127.0.0.1:{self.ports[name]}/api/v1/competitors?{query}",
-            data=f"# {label}\nprint('x')\n".encode(),
+            data=source + f"# {label}\n".encode(),
             method="POST",
             headers={"Idempotency-Key": label, "Content-Type": "application/octet-stream"},
         )
@@ -151,6 +154,59 @@ class RaftCluster:
         except HTTPError as error:
             with error:
                 return error.code, json.loads(error.read() or b"{}")
+
+    def request(
+        self, name: str, method: str, path: str, *, body=None, data=None, headers=None
+    ) -> tuple[int, object, object]:
+        """Petición a la API pública de un nodo: (estado, cabeceras, JSON)."""
+        headers = dict(headers or {})
+        if body is not None:
+            data = json.dumps(body).encode()
+            headers["Content-Type"] = "application/json"
+        request = Request(
+            f"http://127.0.0.1:{self.ports[name]}{path}", data=data, headers=headers,
+            method=method,
+        )
+        try:
+            response = urlopen(request, timeout=20)
+        except HTTPError as error:
+            response = error
+        with response:
+            payload = response.read()
+            return response.status, response.headers, json.loads(payload or b"null")
+
+    def create(self, name: str, bots=("a", "b"), key: str = "t1") -> tuple[int, dict]:
+        status, _, body = self.request(
+            name, "POST", "/api/v1/tournaments",
+            body={"format": "elimination", "competitor_ids": list(bots)},
+            headers={"Idempotency-Key": key},
+        )
+        return status, body
+
+    def tournament(self, name: str, tournament_id: str) -> dict | None:
+        try:
+            status, _, body = self.request(name, "GET", f"/api/v1/tournaments/{tournament_id}")
+        except OSError:
+            return None
+        return body if status == 200 else None
+
+    def wait_finished(self, names, tournament_id: str, seconds: float = 60) -> dict:
+        def finished():
+            for name in names:
+                state = self.tournament(name, tournament_id)
+                if state and state["state"] in {"completed", "blocked", "cancelled"}:
+                    return state
+            return None
+
+        return self.wait_for(finished, seconds, "El torneo no terminó")
+
+    def events(self, name: str, tournament_id: str) -> list[dict]:
+        rows = self.query(
+            name,
+            "SELECT payload FROM domain_events WHERE tournament_id = "
+            f"'{tournament_id}' ORDER BY sequence",
+        )
+        return [row[0] for row in rows]
 
     def command_in_background(self, name: str, label: str) -> tuple[threading.Thread, list]:
         result: list = []

@@ -8,6 +8,8 @@ from pathlib import Path
 ATTEMPT_MARGIN_MS = 10_000
 # Tope de la espera de laboratorio del worker antes de cada partida.
 MAX_WORKER_DELAY_MS = 60_000
+# Un flujo de eventos sin novedades envía un comentario cada tanto.
+SSE_KEEPALIVE_MS = 15_000
 
 
 @dataclass(frozen=True)
@@ -43,6 +45,8 @@ class Settings:
     raft_batch_bytes: int = 4194304
     raft_rpc_timeout_ms: int = 1000
     propose_timeout_ms: int = 10000
+    # Espera de un seguidor por cada lectura de la respuesta del líder al reenviar.
+    forward_timeout_ms: int = 20000
 
     def __post_init__(self) -> None:
         if self.role != "coordinator":
@@ -75,11 +79,17 @@ class Settings:
             "raft_batch_bytes",
             "raft_rpc_timeout_ms",
             "propose_timeout_ms",
+            "forward_timeout_ms",
         ):
             if getattr(self, name) <= 0:
                 raise ValueError(f"TM_{name.upper()} debe ser positivo")
         if not 3 * self.heartbeat_ms <= self.election_timeout_min_ms < self.election_timeout_max_ms:
             raise ValueError("Se requiere 3 x latido <= elección mínima < elección máxima")
+        if self.forward_timeout_ms <= max(self.propose_timeout_ms, SSE_KEEPALIVE_MS):
+            raise ValueError(
+                "TM_FORWARD_TIMEOUT_MS debe superar TM_PROPOSE_TIMEOUT_MS y el keepalive "
+                f"de los flujos ({SSE_KEEPALIVE_MS} ms)"
+            )
         if not self.node_id.strip():
             raise ValueError("TM_NODE_ID no puede estar vacío")
         if self.raft_members:
