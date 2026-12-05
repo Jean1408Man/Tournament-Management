@@ -71,13 +71,14 @@ class TournamentCoordinator:
     def healthy(self) -> bool:
         return self._thread.is_alive() and not self._failed and not self.stopping.is_set()
 
-    def start(self) -> None:
-        identifiers = StartupRecovery(
-            self.work_factory, max_retries=self.policy.max_retries
-        ).recover()
-        for tournament_id in identifiers:
-            self.enqueue(tournament_id)
-        logger.info("Recuperación completada: %s torneos pendientes", len(identifiers))
+    def start(self, *, recover: bool = True) -> None:
+        if recover:
+            identifiers = StartupRecovery(
+                self.work_factory, max_retries=self.policy.max_retries, results=self.results
+            ).recover()
+            for tournament_id in identifiers:
+                self.enqueue(tournament_id)
+            logger.info("Recuperación completada: %s torneos pendientes", len(identifiers))
         self._thread.start()
 
     def enqueue(self, tournament_id: str) -> None:

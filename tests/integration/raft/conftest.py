@@ -136,12 +136,14 @@ class RaftCluster:
         except OSError:
             return None
 
-    def command(self, name: str, payload: dict) -> tuple[int, dict]:
+    def command(self, name: str, label: str) -> tuple[int, dict]:
+        """Una escritura real: registrar en ese nodo un bot con ese identificador."""
+        query = f"name={label}&filename=bot.py&competitor_id={label}"
         request = Request(
-            f"http://127.0.0.1:{self.ports[name]}/internal/raft/test-command",
-            data=json.dumps(payload).encode(),
+            f"http://127.0.0.1:{self.ports[name]}/api/v1/competitors?{query}",
+            data=f"# {label}\nprint('x')\n".encode(),
             method="POST",
-            headers={"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"},
+            headers={"Idempotency-Key": label, "Content-Type": "application/octet-stream"},
         )
         try:
             with urlopen(request, timeout=20) as response:
@@ -150,9 +152,9 @@ class RaftCluster:
             with error:
                 return error.code, json.loads(error.read() or b"{}")
 
-    def command_in_background(self, name: str, payload: dict) -> tuple[threading.Thread, list]:
+    def command_in_background(self, name: str, label: str) -> tuple[threading.Thread, list]:
         result: list = []
-        thread = threading.Thread(target=lambda: result.append(self.command(name, payload)))
+        thread = threading.Thread(target=lambda: result.append(self.command(name, label)))
         thread.start()
         return thread, result
 

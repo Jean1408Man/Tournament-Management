@@ -14,14 +14,15 @@ import uvicorn
 
 from tournament_management.app import create_app
 from tournament_management.config import Settings
-from tournament_management.tournaments.service import (
-    PersistentTournamentService,
-)
+from tournament_management.replication.services import ReplicatedTournaments
 
 
 def main():
     configuration, marker, phase, descriptor = sys.argv[1:]
-    original = PersistentTournamentService.accept
+    # Se para en la capa que propone, en el hilo del bucle: "before" es antes de
+    # proponer el resultado y "after", con la orden ya confirmada y aplicada. El
+    # hilo de aplicación de Raft sigue libre, así que HTTP sigue atendiendo.
+    original = ReplicatedTournaments.accept
 
     def accept(self, outcome):
         if phase == "after":
@@ -33,7 +34,7 @@ def main():
         while True:
             time.sleep(0.05)
 
-    PersistentTournamentService.accept = accept
+    ReplicatedTournaments.accept = accept
     app = create_app(Settings(**json.loads(Path(configuration).read_text())))
     server = uvicorn.Server(uvicorn.Config(app, ws="none", log_level="error"))
     with socket.socket(fileno=int(descriptor)) as listener:

@@ -10,6 +10,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 from uuid import uuid4
 
@@ -82,23 +83,67 @@ def postgres_server():
             )
 
 
-@pytest.fixture
-def empty_database(postgres_server):
-    schema = "test_" + uuid4().hex
+@contextmanager
+def schema(postgres_server):
+    """Un esquema nuevo y vacío; se borra al salir."""
+    name = "test_" + uuid4().hex
     with psycopg.connect(postgres_server, autocommit=True) as connection:
-        connection.execute(
-            psycopg.sql.SQL("CREATE SCHEMA {}").format(psycopg.sql.Identifier(schema))
-        )
+        connection.execute(psycopg.sql.SQL("CREATE SCHEMA {}").format(psycopg.sql.Identifier(name)))
     try:
-        yield make_conninfo(postgres_server, options=f"-c search_path={schema}")
+        yield make_conninfo(postgres_server, options=f"-c search_path={name}")
     finally:
         with psycopg.connect(postgres_server, autocommit=True) as connection:
             connection.execute(
-                psycopg.sql.SQL("DROP SCHEMA {} CASCADE").format(psycopg.sql.Identifier(schema))
+                psycopg.sql.SQL("DROP SCHEMA {} CASCADE").format(psycopg.sql.Identifier(name))
             )
+
+
+@pytest.fixture
+def empty_database(postgres_server):
+    with schema(postgres_server) as conninfo:
+        yield conninfo
 
 
 @pytest.fixture
 def database(empty_database):
     migrate(empty_database)
     return empty_database
+
+
+@pytest.fixture
+def other_database(postgres_server):
+    """Segunda base migrada: otro nodo que aplica el mismo log."""
+    with schema(postgres_server) as conninfo:
+        migrate(conninfo)
+        yield conninfo
+
+
+# Lo que es del nodo y no del estado replicado: no se compara.
+NODE_TABLES = {"schema_migrations", "raft_state", "raft_applied", "raft_log"}
+
+
+def dump_tables(conninfo: str) -> dict[str, list]:
+    """Cada tabla del dominio con sus filas en un orden fijo (decisión 4a)."""
+    with psycopg.connect(conninfo) as connection:
+        tables = [
+            row[0]
+            for row in connection.execute(
+                "SELECT table_name FROM information_schema.tables "
+                "WHERE table_schema = current_schema() ORDER BY table_name"
+            )
+            if row[0] not in NODE_TABLES
+        ]
+        return {
+            table: sorted(
+                connection.execute(
+                    psycopg.sql.SQL("SELECT * FROM {}").format(psycopg.sql.Identifier(table))
+                ).fetchall(),
+                key=repr,
+            )
+            for table in tables
+        }
+
+
+@pytest.fixture
+def dump():
+    return dump_tables

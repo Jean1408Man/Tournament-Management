@@ -1,5 +1,7 @@
 """Rutas internas de Raft en un coordinador real cuyos compañeros no responden."""
 
+import time
+
 import pytest
 
 TOKEN = "t" * 32
@@ -26,7 +28,7 @@ def test_empty_node_waits_without_voting_until_it_hears_everyone(lonely):
 
 @pytest.mark.parametrize("headers", [{}, {"Authorization": "Bearer otro-token-cualquiera"}])
 def test_raft_messages_require_the_coordinator_token(lonely, headers):
-    for path, body in (("/internal/raft/vote", VOTE), ("/internal/raft/test-command", {})):
+    for path, body in (("/internal/raft/vote", VOTE), ("/internal/raft/append", {})):
         assert lonely.request("POST", path, body=body, headers=headers)[0] == 401
 
 
@@ -37,15 +39,29 @@ def test_malformed_message_is_400(lonely):
     assert status == 400
 
 
-def test_test_command_outside_the_leader_is_503(lonely):
-    status, _, body = lonely.request(
-        "POST", "/internal/raft/test-command", body={"n": 1}, headers=AUTH
-    )
-    assert status == 503
-    assert body["error"]["code"] == "not_leader"
+def test_writes_outside_the_leader_are_503_with_retry_after(lonely):
+    status, headers, body = lonely.register("sin-lider", b"print('x')\n")
+    assert (status, body["error"]["code"]) == (503, "storage_unavailable")
+    assert headers["Retry-After"] == "1"
+    assert lonely.request("POST", "/internal/raft/test-command", body={}, headers=AUTH)[0] == 404
 
 
-def test_raft_routes_are_404_without_members_and_not_public(api):
-    assert api.request("GET", "/internal/raft/status")[0] == 404
+def test_a_lone_coordinator_is_a_group_of_one_and_not_public(api):
+    # La elección es inmediata, pero la hace el reloj de Raft (cada 50 ms).
+    deadline = time.monotonic() + 2
+    while True:
+        status, _, body = api.request("GET", "/internal/raft/status")
+        if body["leader_ready"] or time.monotonic() > deadline:
+            break
+        time.sleep(0.02)
+    assert status == 200
+    assert (body["node_id"], body["role"], body["leader_ready"]) == ("c1", "leader", True)
     schema = api.request("GET", "/api/v1/openapi.json")[2]
     assert not any(path.startswith("/internal") for path in schema["paths"])
+
+
+@pytest.mark.parametrize("headers", [{}, {"Authorization": "Bearer "}])
+def test_a_group_of_one_accepts_no_raft_message_from_outside(api, headers):
+    # Sin token de coordinadores, ni siquiera "Bearer " vacío autentica.
+    for path, body in (("/internal/raft/vote", VOTE), ("/internal/raft/append", {})):
+        assert api.request("POST", path, body=body, headers=headers)[0] == 401

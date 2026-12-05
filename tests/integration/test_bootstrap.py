@@ -56,7 +56,16 @@ RAFT = {
 def test_raft_members_include_this_node():
     settings = Settings.load({}, RAFT)
     assert settings.members == {"c1": "http://a:8000", "c2": "http://b:8000", "c3": "http://c:8000"}
-    assert Settings.load({}, {}).members == {}
+    # Sin lista, el coordinador es un grupo de uno con su propia dirección.
+    assert Settings.load({}, {}).members == {"c1": "http://127.0.0.1:8000"}
+
+
+def test_a_listed_group_of_one_needs_no_coordinator_token():
+    settings = Settings.load(
+        {}, {"TM_NODE_ID": "solo", "TM_RAFT_MEMBERS": "solo=http://a:8000",
+             "TM_DATABASE_URL": "postgresql:///tm"},
+    )
+    assert settings.members == {"solo": "http://a:8000"}
 
 
 @pytest.mark.parametrize(
@@ -66,6 +75,7 @@ def test_raft_members_include_this_node():
         {"TM_RAFT_MEMBERS": MEMBERS + ",c1=http://d:8000"},
         {"TM_RAFT_MEMBERS": "c1=a:8000,c2=http://b:8000,c3=http://c:8000"},
         {"TM_NODE_ID": "c9"},
+        {"TM_NODE_ID": " "},
         {"TM_COORDINATOR_TOKEN": "corto"},
         {"TM_DATABASE_URL": ""},
         {"TM_HEARTBEAT_MS": "600"},

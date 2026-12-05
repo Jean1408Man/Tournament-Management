@@ -1,10 +1,6 @@
 """Criterio de finalizado de la etapa 1 con tres coordinadores reales.
 
-La figura 8 de la conferencia no se puede forzar con pausas: el líder envía su
-entrada vacía en el mismo lote que lo heredado, así que no hay un instante en
-que solo lo viejo esté en la mayoría. La protege la regla de confirmación (solo
-se cuentan réplicas del término actual), que aquí se observa en el reemplazo
-del sufijo no confirmado.
+Lo replicado son órdenes reales: registrar un bot.
 """
 
 import re
@@ -14,32 +10,41 @@ APPLIED = re.compile(r"^Aplicada la entrada (\d+) del término (\d+)$")
 
 
 def commands_in(log):
-    return [command.get("payload") for _, _, command in log if command["type"] == "test"]
+    """Identificadores de los bots registrados, en el orden del log."""
+    return [
+        command["competitor"]["competitor_id"]
+        for _, _, command in log
+        if command["type"] == "competitor.register"
+    ]
 
 
-def test_leader_is_elected_and_entries_reach_all_three(raft_cluster):
+def test_leader_is_elected_and_entries_reach_all_three(raft_cluster, dump):
     raft_cluster.start_all()
     leader = raft_cluster.wait_leader()
-    replies = [raft_cluster.command(leader, {"n": n}) for n in range(5)]
-    assert [status for status, _ in replies] == [200] * 5
+    replies = [raft_cluster.command(leader, f"n{n}") for n in range(5)]
+    assert [status for status, _ in replies] == [201] * 5
     log = raft_cluster.wait_same_log()
-    assert commands_in(log) == [{"n": n} for n in range(5)]
+    assert commands_in(log) == [f"n{n}" for n in range(5)]
+    # Las tres bases quedan iguales, con los bytes de los bots.
+    tables = [dump(raft_cluster.conninfo(name)) for name in ("c1", "c2", "c3")]
+    assert len(tables[0]["competitors"]) == 5
+    assert tables[0] == tables[1] == tables[2]
     follower = next(name for name in ("c1", "c2", "c3") if name != leader)
-    status, body = raft_cluster.command(follower, {"n": "seguidor"})
-    assert (status, body["error"]["code"]) == (503, "not_leader")
+    status, body = raft_cluster.command(follower, "seguidor")
+    assert (status, body["error"]["code"]) == (503, "storage_unavailable")
 
 
 def test_killing_the_leader_elects_another_and_keeps_what_was_committed(raft_cluster):
     raft_cluster.start_all()
     first = raft_cluster.wait_leader()
-    assert raft_cluster.command(first, {"n": "antes"})[0] == 200
+    assert raft_cluster.command(first, "antes")[0] == 201
     raft_cluster.kill(first)
     rest = [name for name in ("c1", "c2", "c3") if name != first]
     second = raft_cluster.wait_leader(rest)
     assert raft_cluster.status(second)["term"] > 1
-    assert raft_cluster.command(second, {"n": "después"})[0] == 200
+    assert raft_cluster.command(second, "despues")[0] == 201
     log = raft_cluster.wait_same_log(rest)
-    assert commands_in(log) == [{"n": "antes"}, {"n": "después"}]
+    assert commands_in(log) == ["antes", "despues"]
 
 
 def test_isolated_follower_commits_nothing_and_catches_up_on_return(raft_cluster):
@@ -49,11 +54,11 @@ def test_isolated_follower_commits_nothing_and_catches_up_on_return(raft_cluster
     before = raft_cluster.applied(isolated)
     raft_cluster.pause(isolated)
     # Con dos de tres el líder sigue confirmando.
-    assert [raft_cluster.command(leader, {"n": n})[0] for n in range(3)] == [200] * 3
+    assert [raft_cluster.command(leader, f"n{n}")[0] for n in range(3)] == [201] * 3
     assert raft_cluster.applied(isolated) == before
     raft_cluster.resume(isolated)
     log = raft_cluster.wait_same_log()
-    assert commands_in(log) == [{"n": n} for n in range(3)]
+    assert commands_in(log) == [f"n{n}" for n in range(3)]
 
 
 def test_minority_leader_steps_down_and_its_uncommitted_suffix_is_replaced(raft_cluster):
@@ -66,15 +71,15 @@ def test_minority_leader_steps_down_and_its_uncommitted_suffix_is_replaced(raft_
     for name in others:
         raft_cluster.kill(name)
     # Se escribe en su log, pero sin mayoría no se confirma.
-    thread, result = raft_cluster.command_in_background(old, {"n": "sin mayoría"})
+    thread, result = raft_cluster.command_in_background(old, "sin-mayoria")
     raft_cluster.wait_for(
         lambda: (raft_cluster.status(old) or {}).get("role") == "follower", 10,
         "El líder en minoría no se retiró",
     )
     thread.join(timeout=20)
     (status, body), = result
-    assert (status, body["error"]["code"]) == (503, "not_committed")
-    assert {"n": "sin mayoría"} in commands_in(raft_cluster.log(old))
+    assert (status, body["error"]["code"]) == (503, "storage_unavailable")
+    assert "sin-mayoria" in commands_in(raft_cluster.log(old))
     # Con el viejo líder congelado, los otros dos vuelven con sus datos, eligen a
     # uno de ellos y su entrada vacía ocupa ese índice: al volver, el viejo
     # pierde su sufijo.
@@ -82,16 +87,16 @@ def test_minority_leader_steps_down_and_its_uncommitted_suffix_is_replaced(raft_
     for name in others:
         raft_cluster.start(name)
     new = raft_cluster.wait_leader(others)
-    assert raft_cluster.command(new, {"n": "mayoría"})[0] == 200
+    assert raft_cluster.command(new, "mayoria")[0] == 201
     raft_cluster.resume(old)
     log = raft_cluster.wait_same_log()
-    assert commands_in(log) == [{"n": "mayoría"}]
+    assert commands_in(log) == ["mayoria"]
 
 
 def test_restarted_node_keeps_its_term_vote_and_log(raft_cluster):
     raft_cluster.start_all()
     leader = raft_cluster.wait_leader()
-    assert raft_cluster.command(leader, {"n": 1})[0] == 200
+    assert raft_cluster.command(leader, "n1")[0] == 201
     follower = next(name for name in ("c1", "c2", "c3") if name != leader)
     raft_cluster.wait_same_log()
     raft_cluster.kill(follower)
@@ -104,7 +109,7 @@ def test_restarted_node_keeps_its_term_vote_and_log(raft_cluster):
     # Arranca con lo que tenía en disco, no como un nodo vacío.
     assert state["role"] != "joining"
     assert state["term"] >= term and state["last_index"] >= entries
-    assert commands_in(raft_cluster.wait_same_log()) == [{"n": 1}]
+    assert commands_in(raft_cluster.wait_same_log()) == ["n1"]
     ((now_term, now_voted),) = raft_cluster.query(follower, state_sql)
     if now_term == term:
         assert now_voted == voted_for
@@ -126,7 +131,7 @@ def test_two_members_are_enough_to_create_the_cluster(raft_cluster):
     raft_cluster.start("c1")
     raft_cluster.start("c2")
     leader = raft_cluster.wait_leader(("c1", "c2"))
-    assert raft_cluster.command(leader, {"n": "con dos"})[0] == 200
+    assert raft_cluster.command(leader, "con-dos")[0] == 201
     # El tercero llega vacío después de la primera elección: no se distingue de
     # uno que perdió su disco, así que se niega.
     raft_cluster.start("c3")
@@ -136,11 +141,11 @@ def test_two_members_are_enough_to_create_the_cluster(raft_cluster):
 def test_logs_show_one_leader_per_term_and_the_same_applied_sequence(raft_cluster):
     raft_cluster.start_all()
     first = raft_cluster.wait_leader()
-    assert raft_cluster.command(first, {"n": 1})[0] == 200
+    assert raft_cluster.command(first, "n1")[0] == 201
     raft_cluster.kill(first)
     rest = [name for name in ("c1", "c2", "c3") if name != first]
     second = raft_cluster.wait_leader(rest)
-    assert raft_cluster.command(second, {"n": 2})[0] == 200
+    assert raft_cluster.command(second, "n2")[0] == 201
     raft_cluster.start(first)
     raft_cluster.wait_same_log()
     raft_cluster.stop_all()

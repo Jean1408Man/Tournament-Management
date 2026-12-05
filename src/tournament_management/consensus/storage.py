@@ -110,14 +110,18 @@ class RaftStorage:
 
         return self._run(select)
 
-    def apply(self, entry: Entry, apply: Callable[[Any, Entry], None]) -> None:
-        """La orden y la última entrada aplicada, en una misma transacción."""
+    def apply(self, entry: Entry, apply: Callable[[Any, Entry], Any]) -> Any:
+        """La orden y la última entrada aplicada, en una misma transacción.
+
+        Devuelve lo que devuelve la función de aplicación, ya confirmado en disco.
+        """
         if self._applier is None:
             self._applier = self._connect()
         try:
-            apply(self._applier, entry)
+            result = apply(self._applier, entry)
             self._applier.execute("UPDATE raft_applied SET last_applied = %s", (entry.index,))
             self._applier.commit()
+            return result
         except BaseException:
             self._applier.close()
             self._applier = None

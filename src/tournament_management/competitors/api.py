@@ -104,8 +104,7 @@ def download_artifact(
     except ValueError as exc:
         raise ApiError(404, "not_found", "El recurso no existe o no está disponible") from exc
     except ArtifactIntegrityError as exc:
-        if isinstance(exc.__cause__, FileNotFoundError):
+        if isinstance(exc.__cause__, KeyError):
             raise ApiError(404, "not_found", "El recurso no existe o no está disponible") from exc
-        # El archivo del coordinador no supera su propia verificación: no se sirve.
         raise
     return Response(content, media_type="application/octet-stream")

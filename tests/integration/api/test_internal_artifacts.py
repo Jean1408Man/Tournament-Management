@@ -1,11 +1,10 @@
 """Ruta interna de descarga de bots para los workers (4.2), con PostgreSQL y HTTP reales."""
 
 import hashlib
-import os
-from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+import psycopg
 import pytest
 
 from .client import ROOT
@@ -50,12 +49,12 @@ def test_unknown_or_malformed_hash_is_404(registered):
     assert download(api, "no-es-un-hash")[0] == 404
 
 
-def test_corrupted_file_on_coordinator_is_not_served(registered, tmp_path):
+def test_corrupted_bytes_on_coordinator_are_not_served(registered, database):
     api, source, digest = registered
-    path = Path(tmp_path / "state" / "artifacts" / f"{digest}.py")
-    os.chmod(path, 0o644)
-    path.write_bytes(source[:-1] + b"#")
-    assert download(api, digest)[0] == 503
+    with psycopg.connect(database) as connection:
+        connection.execute("UPDATE artifacts SET content = %s", (source[:-1] + b"#",))
+    status, _, _ = download(api, digest)
+    assert status == 503
 
 
 def test_route_is_disabled_without_token(api_factory):

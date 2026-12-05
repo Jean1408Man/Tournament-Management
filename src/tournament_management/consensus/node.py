@@ -61,7 +61,7 @@ class RaftNode:
         heartbeat_ms: int,
         batch_bytes: int,
         propose_timeout_ms: int,
-        apply: Callable[[Any, Entry], None] = lambda connection, entry: None,
+        apply: Callable[[Any, Entry], Any] = lambda connection, entry: None,
         on_refused: Callable[[], None] = lambda: None,
     ) -> None:
         self.node_id = node_id
@@ -80,12 +80,19 @@ class RaftNode:
         self._disk = threading.Lock()
         self._stopped = threading.Event()
         self._threads: list[threading.Thread] = []
-        self._votes = ThreadPoolExecutor(max_workers=len(peers), thread_name_prefix="raft-vote")
+        self._votes = ThreadPoolExecutor(
+            max_workers=max(1, len(peers)), thread_name_prefix="raft-vote"
+        )
         self._term, self._voted_for, self._terms, self._applied = storage.load()
         # Lo aplicado ya estaba confirmado; el resto se vuelve a saber del líder.
         self._commit = self._applied
         self._role = JOINING if self._term == 0 and not self._terms else FOLLOWER
         self._leader_id: str | None = None
+        # Índice de la entrada vacía del término en que este nodo es líder.
+        self._noop_index = 0
+        # Resultado de aplicar las entradas que propuso este nodo y que alguien espera.
+        self._waiting: set[int] = set()
+        self._results: dict[int, Any] = {}
         self._deadline = 0.0
         self._reset_deadline()
         self._next = dict.fromkeys(peers, 1)
@@ -127,6 +134,7 @@ class RaftNode:
                 "commit_index": self._commit,
                 "last_applied": self._applied,
                 "last_index": len(self._terms),
+                "leader_ready": self._leader_ready(),
             }
 
     # --- Mensajes que llegan de otros coordinadores ---
@@ -208,8 +216,9 @@ class RaftNode:
 
     # --- Propuestas del propio coordinador ---
 
-    def propose(self, command: dict, blob: bytes | None = None) -> Entry:
-        """Añade la orden al log y espera a que esté confirmada y aplicada en este nodo."""
+    def propose(self, command: dict, blob: bytes | None = None) -> tuple[Entry, Any]:
+        """Añade la orden al log, espera a que esté confirmada y aplicada en este nodo
+        y devuelve la entrada con lo que devolvió la función de aplicación."""
         with self._disk:
             with self._lock:
                 if self._role != LEADER:
@@ -218,6 +227,9 @@ class RaftNode:
             self._storage.append(entry.index, [entry])
             with self._lock:
                 self._terms.append(entry.term)
+                self._waiting.add(entry.index)
+                # En un grupo de uno, la copia propia ya es la mayoría.
+                self._advance_commit()
                 self._changed.notify_all()
         with self._lock:
             self._changed.wait_for(
@@ -225,9 +237,43 @@ class RaftNode:
                 timeout=self._propose_timeout,
             )
             applied = self._applied >= entry.index and self._terms[entry.index - 1] == entry.term
+            self._waiting.discard(entry.index)
+            result = self._results.pop(entry.index, None)
         if not applied:
+            # Puede confirmarse más tarde: es "resultado desconocido", no "no se hizo".
             raise ProposalTimeout("La orden no se confirmó a tiempo")
-        return entry
+        return entry, result
+
+    def confirm_read(self) -> None:
+        """Antes de leer: sigue siendo líder para la mayoría y aplicó todo lo
+        confirmado hasta este momento. Así una lectura nunca es anterior a una
+        escritura ya respondida, ni siquiera en un líder aislado que aún no lo sabe."""
+        with self._lock:
+            if not self._leader_ready():
+                raise NotLeader(None if self._role == LEADER else self._leader_id)
+            term, read_index = self._term, self._commit
+            started = time.monotonic()
+            # Ronda de latidos ya: solo cuentan las respuestas a mensajes enviados
+            # después de empezar, no las de un latido anterior que llega tarde.
+            for peer in self._peers:
+                self._heartbeat_due[peer] = 0.0
+            self._changed.notify_all()
+
+            def confirmed() -> bool:
+                heard = 1 + sum(sent >= started for sent in self._last_ack.values())
+                return heard >= self._majority and self._applied >= read_index
+
+            self._changed.wait_for(
+                lambda: self._stopped.is_set()
+                or self._term != term
+                or self._role != LEADER
+                or confirmed(),
+                timeout=self._propose_timeout,
+            )
+            if self._term != term or self._role != LEADER:
+                raise NotLeader(self._leader_id)
+            if self._stopped.is_set() or not confirmed():
+                raise ProposalTimeout("La mayoría no confirmó la lectura a tiempo")
 
     # --- Hilos ---
 
@@ -302,6 +348,10 @@ class RaftNode:
                 self._reset_deadline()
                 request = VoteRequest(term, self.node_id, len(self._terms), self._last_term())
         votes = 1
+        if votes >= self._majority:
+            # Grupo de uno: su propio voto ya es la mayoría.
+            self._become_leader(term)
+            return
         pending = [
             self._votes.submit(peer.post, "/internal/raft/vote", request.to_dict())
             for peer in self._peers.values()
@@ -331,6 +381,7 @@ class RaftNode:
                 self._terms.append(term)
                 self._role = LEADER
                 self._leader_id = self.node_id
+                self._noop_index = entry.index
                 now = time.monotonic()
                 for peer in self._peers:
                     self._next[peer] = entry.index
@@ -338,6 +389,7 @@ class RaftNode:
                     self._last_ack[peer] = now
                     self._heartbeat_due[peer] = 0.0
                 logger.info("Líder elegido en el término %s", term)
+                self._advance_commit()
                 self._changed.notify_all()
 
     def _step_down(self, term: int) -> None:
@@ -374,6 +426,9 @@ class RaftNode:
             last_index = len(self._terms)
             commit = self._commit
             self._heartbeat_due[peer_id] = time.monotonic() + self._heartbeat
+            # La respuesta prueba que el compañero reconocía a este líder cuando
+            # se envió: se anota la hora de envío, no la de llegada.
+            sent = time.monotonic()
         # Sin entradas es el latido. Las entradas se leen sin el cerrojo.
         entries = (
             self._storage.read(next_index, last_index, self._batch_bytes)
@@ -394,7 +449,8 @@ class RaftNode:
         with self._lock:
             if self._term != term or self._role != LEADER:
                 return
-            self._last_ack[peer_id] = time.monotonic()
+            self._last_ack[peer_id] = sent
+            self._changed.notify_all()
             if reply.success:
                 self._match[peer_id] = max(self._match[peer_id], reply.index)
                 self._next[peer_id] = self._match[peer_id] + 1
@@ -416,19 +472,27 @@ class RaftNode:
                 return
             first, last = self._applied + 1, self._commit
         for entry in self._storage.read(first, last, self._batch_bytes):
-            self._storage.apply(entry, self._apply)
+            result = self._storage.apply(entry, self._apply)
             with self._lock:
+                if entry.index in self._waiting:
+                    self._results[entry.index] = result
                 self._applied = entry.index
                 self._changed.notify_all()
             logger.info("Aplicada la entrada %s del término %s", entry.index, entry.term)
 
     # --- Auxiliares; los que tocan estado se llaman con `_lock` tomado ---
 
+    def _leader_ready(self) -> bool:
+        """Líder con su entrada vacía aplicada: ya tiene todo lo que heredó."""
+        return self._role == LEADER and self._applied >= self._noop_index
+
     def _last_term(self) -> int:
         return self._terms[-1] if self._terms else 0
 
     def _reset_deadline(self) -> None:
-        self._deadline = time.monotonic() + random.uniform(*self._election)
+        # Sin compañeros no hay a quién esperar: la elección es inmediata.
+        wait = random.uniform(*self._election) if self._peers else 0.0
+        self._deadline = time.monotonic() + wait
 
     def _adopt(self, term: int, voted_for: str | None) -> None:
         """Refleja en memoria un término y un voto que ya están en disco."""

@@ -39,14 +39,17 @@ def test_oversize_declared_and_chunked(api_factory):
     assert api.request("GET", "/api/v1/competitors/chunked")[0] == 404
 
 
-def test_corrupted_artifact_prevents_tournament_creation(api):
+def test_corrupted_artifact_prevents_tournament_creation(api, database):
+    import psycopg
+
     registered = api.register("a")[2]
     api.register("b")
-    services = api.app.state.services
     digest = registered["artifact"]["artifact_hash"]
-    path = services.competitors.store.directory / f"{digest}.py"
-    path.chmod(0o600)
-    path.write_bytes(b"# corrupted\n")
+    with psycopg.connect(database) as connection:
+        connection.execute(
+            "UPDATE artifacts SET content = %s WHERE artifact_hash = %s",
+            (b"# corrupted\n", digest),
+        )
     assert api.request("GET", "/api/v1/competitors/a")[0] == 503
     status, _, error = api.create()
     assert status == 503

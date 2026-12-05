@@ -33,8 +33,8 @@ class Settings:
     internal_token: str = ""
     artifact_download_timeout_ms: int = 10000
     worker_delay_ms: int = 0
-    # Raft: solo se activa con lista de miembros; sin ella, un coordinador solo.
-    node_id: str = ""
+    # Raft siempre: sin lista de miembros, el coordinador es un grupo de uno.
+    node_id: str = "c1"
     raft_members: str = ""
     coordinator_token: str = ""
     election_timeout_min_ms: int = 1500
@@ -80,13 +80,15 @@ class Settings:
                 raise ValueError(f"TM_{name.upper()} debe ser positivo")
         if not 3 * self.heartbeat_ms <= self.election_timeout_min_ms < self.election_timeout_max_ms:
             raise ValueError("Se requiere 3 x latido <= elección mínima < elección máxima")
+        if not self.node_id.strip():
+            raise ValueError("TM_NODE_ID no puede estar vacío")
         if self.raft_members:
             members = self.members
-            if len(members) < 3:
-                raise ValueError("TM_RAFT_MEMBERS necesita al menos 3 coordinadores")
+            if len(members) == 2:
+                raise ValueError("TM_RAFT_MEMBERS necesita 1 o al menos 3 coordinadores")
             if self.node_id not in members:
                 raise ValueError("TM_NODE_ID debe ser uno de los miembros de TM_RAFT_MEMBERS")
-            if len(self.coordinator_token) < 16:
+            if len(members) > 1 and len(self.coordinator_token) < 16:
                 raise ValueError("TM_COORDINATOR_TOKEN debe tener al menos 16 caracteres")
             if not self.database_url:
                 raise ValueError("Raft requiere TM_DATABASE_URL")
@@ -131,7 +133,12 @@ class Settings:
 
     @property
     def members(self) -> dict[str, str]:
-        """TM_RAFT_MEMBERS: id=http://host:puerto,... con todos, incluido este nodo."""
+        """TM_RAFT_MEMBERS: id=http://host:puerto,... con todos, incluido este nodo.
+
+        Sin lista, el grupo es solo este nodo.
+        """
+        if not self.raft_members.strip():
+            return {self.node_id: f"http://{self.http_host}:{self.http_port}"}
         members: dict[str, str] = {}
         for item in filter(None, (part.strip() for part in self.raft_members.split(","))):
             name, _, url = (text.strip() for text in item.partition("="))

@@ -275,7 +275,7 @@ def test_migration_is_idempotent_and_retains_data(database):
     result = outcome(issue(service))
     assert service.accept(result)
     race(lambda: migrate(database), lambda: migrate(database))
-    assert scalar(database, "SELECT count(*) FROM schema_migrations") == 4
+    assert scalar(database, "SELECT count(*) FROM schema_migrations") == 5
     assert PersistentTournamentService(factory(database)).accepted(result.match_id) == result
 
 
@@ -293,7 +293,7 @@ def test_upgrade_from_initial_schema_preserves_existing_tournament(empty_databas
         scalar(empty_database, "SELECT state FROM tournaments WHERE tournament_id = 'old'")
         == "created"
     )
-    assert scalar(empty_database, "SELECT count(*) FROM schema_migrations") == 4
+    assert scalar(empty_database, "SELECT count(*) FROM schema_migrations") == 5
 
 
 def test_raft_state_starts_empty_with_a_single_row(database):

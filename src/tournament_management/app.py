@@ -12,6 +12,7 @@ from tournament_management.api.routes import router as api_router
 from tournament_management.competitors.api import internal_router as internal_artifacts_router
 from tournament_management.config import Settings
 from tournament_management.consensus.api import router as raft_router
+from tournament_management.consensus.node import NotLeader, ProposalTimeout
 from tournament_management.database.connection import driver
 from tournament_management.runtime import application_services, raft_node, readiness
 from tournament_management.runtime import check_storage as check_storage
@@ -30,7 +31,7 @@ def create_app(settings: Settings) -> FastAPI:
                 check_schema(settings.database_url)
                 logger.info("Conexión PostgreSQL comprobada")
             # Raft arranca antes que los torneos y se para después.
-            with raft_node(settings) as raft, application_services(settings) as services:
+            with raft_node(settings) as raft, application_services(settings, raft) as services:
                 app.state.raft = raft
                 app.state.services = services
                 logger.info("Servicio HTTP iniciado")
@@ -53,6 +54,11 @@ def create_app(settings: Settings) -> FastAPI:
     install_error_handlers(app)
     psycopg, _ = driver()
     app.add_exception_handler(psycopg.Error, storage_error)
+    # Sin líder o sin mayoría a tiempo: el estado replicado no está disponible.
+    # Tras un plazo vencido la orden aún puede confirmarse (resultado desconocido);
+    # repetirla con la misma clave es seguro.
+    app.add_exception_handler(NotLeader, storage_error)
+    app.add_exception_handler(ProposalTimeout, storage_error)
     app.include_router(health_router)
     app.include_router(api_router)
     app.include_router(internal_artifacts_router)

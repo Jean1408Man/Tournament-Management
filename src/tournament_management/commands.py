@@ -200,27 +200,22 @@ def serve(settings: Settings, parser: argparse.ArgumentParser) -> None:
 
 
 def registry(settings: Settings, args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
-    """Herramientas de 3.2; el registro HTTP de archivos se añadirá en 3.3."""
-    from tournament_management.competitors.artifact_store import FileArtifactStore
+    """Consultas del registro. Registrar va por la API: escribir aquí en la base
+    de un coordinador saltaría el log replicado."""
+    from tournament_management.competitors.artifact_store import StoredArtifacts
     from tournament_management.competitors.service import CompetitorService
     from tournament_management.database.unit_of_work import PostgresUnitOfWork
 
-    if args.command != "verify-artifact" and not settings.database_url:
+    if not settings.artifact_url and not settings.database_url:
         parser.error("Este comando requiere --database-url o TM_DATABASE_URL")
-    store = FileArtifactStore(
-        settings.data_path / "artifacts",
-        max_bytes=settings.artifact_max_bytes,
-    )
-    service = CompetitorService(
-        lambda: PostgresUnitOfWork(settings.database_url),
-        store,
-        max_bytes=settings.artifact_max_bytes,
-    )
+
+    def work_factory():
+        return PostgresUnitOfWork(settings.database_url)
+
     try:
         if args.command == "verify-artifact":
-            reader = store
             if settings.artifact_url:
-                # En un worker (4.2): descarga del coordinador, no volumen local.
+                # En un worker (4.2): descarga del coordinador, sin base propia.
                 from tournament_management.competitors.remote_store import RemoteArtifactStore
 
                 reader = RemoteArtifactStore(
@@ -228,27 +223,17 @@ def registry(settings: Settings, args: argparse.Namespace, parser: argparse.Argu
                     max_bytes=settings.artifact_max_bytes,
                     timeout_ms=settings.artifact_download_timeout_ms,
                 )
+            else:
+                reader = StoredArtifacts(work_factory, max_bytes=settings.artifact_max_bytes)
             content = reader.get(args.artifact_hash)
             report = {
                 "artifact_hash": args.artifact_hash,
                 "size_bytes": len(content),
                 "source": "download" if settings.artifact_url else "local",
             }
-        elif args.command == "inspect-bot":
-            report = json.loads(service.get(args.competitor_id).to_json())
         else:
-            with Path(args.file).open("rb") as source:
-                registered = service.register(
-                    source,
-                    filename=Path(args.file).name,
-                    name=args.name,
-                    competitor_id=args.competitor_id,
-                    idempotency_key=args.idempotency_key,
-                    protocol=args.protocol,
-                    protocol_version=args.protocol_version,
-                    runtime=args.runtime,
-                )
-            report = json.loads(registered.to_json())
+            service = CompetitorService(work_factory, max_bytes=settings.artifact_max_bytes)
+            report = json.loads(service.get(args.competitor_id).to_json())
     except (OSError, ValueError, KeyError) as exc:
         print(json.dumps({"status": "error", "error": str(exc)}, ensure_ascii=False))
         raise SystemExit(1) from exc
