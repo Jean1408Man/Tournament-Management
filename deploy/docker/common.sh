@@ -10,7 +10,7 @@ if [[ -f "$TM_ENV_FILE" ]]; then
   while IFS= read -r line || [[ -n "$line" ]]; do
     line="${line%$'\r'}"
     [[ -z "$line" || "$line" == \#* ]] && continue
-    if [[ "$line" =~ ^(TM_IMAGE|TM_API_PORT|TM_START_TIMEOUT|TM_ARTIFACT_MAX_BYTES|TM_MAX_RUNNING_ATTEMPTS|TM_MAX_ACTIVE_TOURNAMENTS|TM_WORKER_DELAY_MS)=(.*)$ ]]; then
+    if [[ "$line" =~ ^(TM_IMAGE|TM_API_BASE_PORT|TM_START_TIMEOUT|TM_ARTIFACT_MAX_BYTES|TM_MAX_RUNNING_ATTEMPTS|TM_MAX_ACTIVE_TOURNAMENTS|TM_WORKER_DELAY_MS)=(.*)$ ]]; then
       key="${BASH_REMATCH[1]}"
       value="${BASH_REMATCH[2]}"
       if [[ ! -v "$key" ]]; then
@@ -27,6 +27,8 @@ TM_COORDINATOR_IMAGE="${TM_IMAGE}-coordinator"
 TM_LABEL_KEY="org.tournament-management.project"
 TM_LABEL_VALUE="tournament-management"
 TM_CONTAINERS=(tm-coordinator-1 tm-coordinator-2 tm-coordinator-3)
+# El coordinador N publica su API en 127.0.0.1:(TM_API_BASE_PORT + N): 8001 a 8003.
+TM_API_BASE_PORT="${TM_API_BASE_PORT:-8000}"
 TM_START_TIMEOUT="${TM_START_TIMEOUT:-180}"
 TM_ARTIFACT_MAX_BYTES="${TM_ARTIFACT_MAX_BYTES:-1048576}"
 # Espera de laboratorio antes de cada partida (0 = ninguna, máx. 60 s); sin

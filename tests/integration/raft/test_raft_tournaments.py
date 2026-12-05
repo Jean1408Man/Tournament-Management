@@ -2,7 +2,9 @@
 lecturas confirmadas y reenvío al líder desde cualquier coordinador.
 
 Las partidas llevan una espera de laboratorio (TM_WORKER_DELAY_MS) para que haya
-un intento en curso cuando se mata o se congela al líder.
+un intento en curso cuando se mata o se congela al líder. Al terminar cada
+prueba, los tres coordinadores (los muertos se vuelven a arrancar) aplican lo
+mismo y sus bases quedan iguales.
 """
 
 import json
@@ -10,11 +12,25 @@ import re
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+import pytest
+
 NAMES = ("c1", "c2", "c3")
 TOKEN = "raft-test-" + "x" * 22  # el de conftest.py
 
 LOOP_STARTED = re.compile(r"^Bucle del coordinador arrancado en el término (\d+)$")
 SLOW = {"TM_WORKER_DELAY_MS": "3000"}
+
+
+@pytest.fixture(autouse=True)
+def same_databases(raft_cluster, dump):
+    yield
+    for name, process in raft_cluster.processes.items():
+        if process.poll() is not None:
+            raft_cluster.start(name)
+    raft_cluster.resume(*raft_cluster.processes)
+    raft_cluster.wait_same_log(seconds=60)
+    tables = [dump(raft_cluster.conninfo(name)) for name in NAMES]
+    assert tables[0] == tables[1] == tables[2]
 
 
 def others(leader, among=NAMES):
@@ -56,7 +72,7 @@ def sequence(block):
     return int(block["id"].rsplit(":", 1)[1])
 
 
-def test_any_coordinator_writes_reads_and_plays_the_same_tournament(raft_cluster, dump):
+def test_any_coordinator_writes_reads_and_plays_the_same_tournament(raft_cluster):
     raft_cluster.start_all()
     leader = raft_cluster.wait_leader()
     first, second = others(leader)
@@ -75,9 +91,6 @@ def test_any_coordinator_writes_reads_and_plays_the_same_tournament(raft_cluster
     assert raft_cluster.create(first)[1] == created
     _, _, workers = raft_cluster.request(first, "GET", "/api/v1/workers")
     assert [worker["worker_id"] for worker in workers] == ["local"]
-    raft_cluster.wait_same_log()
-    tables = [dump(raft_cluster.conninfo(name)) for name in NAMES]
-    assert tables[0] == tables[1] == tables[2]
     # Una petición ya reenviada que llega a un seguidor no se reenvía otra vez.
     status, headers, body = raft_cluster.request(
         first, "GET", f"/api/v1/tournaments/{tournament_id}",
@@ -124,6 +137,33 @@ def test_killing_the_leader_mid_tournament_replays_its_attempt(raft_cluster):
                 terms.setdefault(int(match[1]), []).append(name)
     assert all(len(names) == 1 for names in terms.values()), terms
     assert len(terms) >= 2
+
+
+def test_a_create_answered_503_by_timeout_is_safe_to_repeat_on_another_leader(raft_cluster):
+    raft_cluster.start_all()
+    leader = raft_cluster.wait_leader()
+    register_bots(raft_cluster, leader)
+    rest = others(leader)
+    # Sin mayoría, la creación no se confirma a tiempo: 503, resultado desconocido.
+    raft_cluster.pause(*rest)
+    try:
+        status, body = raft_cluster.create(leader, key="t-plazo")
+    finally:
+        raft_cluster.resume(*rest)
+    assert (status, body["error"]["code"]) == (503, "storage_unavailable")
+    raft_cluster.kill(leader)
+    new = raft_cluster.wait_leader(rest)
+    # La orden pudo quedar en los logs y confirmarse con el líder nuevo, o no:
+    # repetir con la misma clave da el mismo torneo en los dos casos. Como un
+    # cliente, se reintenta el 503 de un líder cuyo bucle aún arranca.
+    _, created = raft_cluster.wait_for(
+        lambda: (answer := raft_cluster.create(rest[0], key="t-plazo"))[0] == 202 and answer,
+        20, "La repetición no dio 202",
+    )
+    assert raft_cluster.create(rest[1], key="t-plazo") == (202, created)
+    final = raft_cluster.wait_finished(rest, created["tournament_id"])
+    assert final["state"] == "completed"
+    assert raft_cluster.query(new, "SELECT count(*) FROM tournaments")[0][0] == 1
 
 
 def test_a_frozen_leader_stops_its_loop_and_no_result_counts_twice(raft_cluster):

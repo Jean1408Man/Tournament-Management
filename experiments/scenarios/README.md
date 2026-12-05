@@ -10,10 +10,16 @@ modo solos (`TM_SCENARIO_MODE=docker|local` lo fuerza).
 Los de la Fase 1 que mataban o aislaban workers de Ray se retiraron con Ray
 (etapa 1 de la Fase 2); sus resultados siguen en la campaña guardada.
 
-- **`coordinator-restart.sh` — reinicio del coordinador.** Mata el coordinador con
-  varias partidas en curso y lo arranca de nuevo. Se espera: lo aceptado sigue
-  aceptado, lo que estaba en curso queda `attempt.lost` y se repite, y el
-  cliente no pierde ningún evento (I6).
+- **`coordinator-restart.sh` — caída del coordinador que juega.** Con partidas en
+  curso mata al líder de Raft (en local, al único coordinador) y lo arranca de
+  nuevo. Se espera: lo aceptado sigue aceptado, lo que estaba en curso queda
+  `attempt.lost` (`leader_changed` con tres, `coordinator_restart` con uno) y se
+  repite, y el cliente no pierde ningún evento (I6).
+- **`raft-etapa2.sh` — fallos reales (solo Docker).** Carga
+  mientras se mata al líder, minoría aislada que responde 503, líder y seguidor
+  desconectados de la red, y medida del techo (entradas confirmadas por segundo
+  y latencia de una creación). Guarda los registros de los tres y comprueba un
+  líder por término, el mismo término para cada índice y las tres bases iguales.
 - **`faulty-bot.sh` — bots defectuosos.** Seis casos seleccionados de
   `bots/faulty/` contra el óptimo; no incluye `memory_hog`. Se espera: el defectuoso pierde en un único
   intento (`bot_failure`) y los workers siguen sanos.
@@ -57,7 +63,12 @@ En Git Bash no se exporta `MSYS_NO_PATHCONV` para los escenarios: rompe
 
 ## Configuración
 
-- `TM_API` (`http://127.0.0.1:8000`): dirección de la API.
+- `TM_API`: direcciones de la API separadas por comas. En Docker,
+  `http://127.0.0.1:8001,…:8002,…:8003` (`TM_API_BASE_PORT` mueve la base); en
+  local, `http://127.0.0.1:8000`. Cada petición empieza por la última dirección
+  que respondió y pasa a la siguiente si no hay conexión o recibe un 503,
+  repitiendo la misma `Idempotency-Key`.
+- `TM_CLIENT_RETRY_S` (30): tiempo máximo que una petición prueba direcciones.
 - `TM_SCENARIO_PILES` (`[10,10,10]`): montones de las partidas lentas.
 - `TM_DOWN_SECONDS` (10): tiempo que el coordinador pasa caído.
 - La espera de laboratorio del clúster (`TM_WORKER_DELAY_MS`, 0) se fija al

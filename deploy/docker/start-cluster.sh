@@ -5,6 +5,8 @@ require_docker
 command -v timeout >/dev/null || die "Se requiere timeout (GNU coreutils)."
 [[ "$TM_ARTIFACT_MAX_BYTES" =~ ^[1-9][0-9]*$ ]] || die "TM_ARTIFACT_MAX_BYTES debe ser positivo."
 [[ "$TM_START_TIMEOUT" =~ ^[1-9][0-9]*$ ]] || die "TM_START_TIMEOUT debe ser positivo."
+[[ "$TM_API_BASE_PORT" =~ ^[1-9][0-9]*$ ]] && ((TM_API_BASE_PORT + ${#TM_CONTAINERS[@]} <= 65535)) ||
+  die "TM_API_BASE_PORT debe ser un puerto válido."
 for key in TM_INTERNAL_TOKEN TM_COORDINATOR_TOKEN; do
   if [[ -z "${!key:-}" ]]; then
     printf -v "$key" '%s' "$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
@@ -31,7 +33,7 @@ else
   docker network create --driver bridge --label "$TM_LABEL_KEY=$TM_LABEL_VALUE" tm-net
 fi
 for ((i = 1; i <= ${#TM_CONTAINERS[@]}; i++)); do
-  for volume in "tm-state-$i" "tm-postgres-data-$i" "tm-artifacts-$i"; do
+  for volume in "tm-state-$i" "tm-postgres-data-$i"; do
     if docker volume inspect "$volume" >/dev/null 2>&1; then
       owned volume "$volume"
     else
@@ -54,15 +56,14 @@ done
 # Los tres se lanzan seguidos: un miembro vacío que llega después de la primera
 # elección se niega a unirse. PostgreSQL corre dentro de cada coordinador, solo
 # por socket y sin puerto: la imagen fija TM_DATABASE_URL y la ruta de datos.
-# 2 CPU y 2 GiB porque la base comparte el contenedor con la API (L5). Solo se
-# publica el puerto del coordinador 1: los torneos aún son de cada coordinador.
+# 2 CPU y 2 GiB porque la base comparte el contenedor con la API. Cada
+# coordinador publica su puerto: cualquiera atiende y reenvía al líder. Los bots
+# viven en la base replicada, así que no hay volumen de artefactos.
 for ((i = 1; i <= ${#TM_CONTAINERS[@]}; i++)); do
-  publish=()
-  if ((i == 1)); then publish=(--publish "127.0.0.1:${TM_API_PORT:-8000}:8000"); fi
-  docker run "${TM_RUN_BASE[@]}" "${limits[@]}" "${publish[@]}" \
+  docker run "${TM_RUN_BASE[@]}" "${limits[@]}" \
+    --publish "127.0.0.1:$((TM_API_BASE_PORT + i)):8000" \
     --name "tm-coordinator-$i" --hostname "tm-coordinator-$i" --cpus 2 --memory 2g \
     --mount "source=tm-state-$i,target=/var/lib/tm" \
-    --mount "source=tm-artifacts-$i,target=/var/lib/tm/artifacts" \
     --mount "source=tm-postgres-data-$i,target=/var/lib/postgresql/data" \
     --env TM_HTTP_HOST=0.0.0.0 --env "TM_NODE_ID=c$i" --env "TM_RAFT_MEMBERS=$members" \
     --env "TM_COORDINATOR_TOKEN=$TM_COORDINATOR_TOKEN" \

@@ -10,8 +10,33 @@ TOOLS_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd -- "$TOOLS_DIR/../.." && pwd)"
 # Rutas relativas a la raíz: valen igual para Python de Windows (Git Bash) y de Linux.
 cd "$PROJECT_DIR"
-API="${TM_API:-http://127.0.0.1:8000}"
 PILES="${TM_SCENARIO_PILES:-[10,10,10]}"
+
+# Modo del clúster: Docker o local (deploy/local/local-cluster.sh).
+COORDINATOR="${TM_COORDINATOR:-tm-coordinator-1}"
+MODE="${TM_SCENARIO_MODE:-}"
+if [[ -z "$MODE" ]]; then
+  if [[ "$(docker container inspect --format '{{.State.Running}}' "$COORDINATOR" 2>/dev/null)" == true ]]; then
+    MODE=docker
+  else
+    MODE=local
+  fi
+fi
+[[ "$MODE" == docker || "$MODE" == local ]] || { echo "TM_SCENARIO_MODE debe ser docker o local" >&2; exit 2; }
+LOCAL_CLUSTER="bash deploy/local/local-cluster.sh"
+LOCAL_HOME="${TM_LOCAL_HOME:-$HOME/.local/share/tournament-management}"
+LOCAL_DB="postgresql:///tournament_management?host=$LOCAL_HOME/run&port=${TM_LOCAL_PG_PORT:-5433}&user=tm"
+
+# Direcciones de la API separadas por comas. En Docker cada coordinador publica
+# la suya (deploy/docker/start-cluster.sh); en local hay un solo coordinador.
+if [[ $MODE == docker ]]; then
+  base="${TM_API_BASE_PORT:-8000}"
+  API="${TM_API:-http://127.0.0.1:$((base + 1)),http://127.0.0.1:$((base + 2)),http://127.0.0.1:$((base + 3))}"
+else
+  API="${TM_API:-http://127.0.0.1:${TM_API_PORT:-8000}}"
+fi
+IFS=, read -r -a APIS <<< "$API"
+CLIENT_RETRY_S="${TM_CLIENT_RETRY_S:-30}"
 
 PY=""
 for candidate in python python3; do
@@ -32,8 +57,35 @@ scenario_start() {  # nombre
   mkdir -p "$RESULTS"
   : > "$RESULTS/resumen.txt"
   log "Escenario $1 en modo $MODE (resultados en experiments/results/$1-$STAMP)"
-  curl -sf "$API/ready" >/dev/null || { log "La API no está lista en $API"; exit 2; }
+  [[ "$(api --code /ready)" == 200 ]] || { log "Ningún coordinador está listo en $API"; exit 2; }
   "$PY" "$TOOLS_DIR/meta.py" "$RESULTS" "$MODE" "$COMMAND" || log "Aviso: meta.json incompleto"
+}
+
+# Petición a la API por la lista de direcciones: empieza por la última que
+# respondió y pasa a la siguiente si no hay conexión o recibe un 503. Repite la
+# misma petición, con la misma Idempotency-Key, hasta TM_CLIENT_RETRY_S segundos.
+# Imprime el cuerpo, o con --code solo el código HTTP (000: sin conexión).
+# Uso: api [--code] RUTA [opciones de curl]
+api() {
+  local want=body code=000 body last i k n=${#APIS[@]} deadline=$((SECONDS + CLIENT_RETRY_S))
+  if [[ "$1" == --code ]]; then want=code; shift; fi
+  body=$(mktemp)
+  while :; do
+    last=$(cat "$RESULTS/api-last.txt" 2>/dev/null || echo 0)
+    for ((k = 0; k < n; k++)); do
+      i=$(((last + k) % n))
+      code=$(curl -s -o "$body" -w '%{http_code}' --connect-timeout 3 --max-time 30 \
+        "${@:2}" "${APIS[i]}$1") || code=000
+      if [[ "$code" != 000 && "$code" != 503 ]]; then
+        [[ -z "$RESULTS" ]] || echo "$i" > "$RESULTS/api-last.txt"
+        break 2
+      fi
+    done
+    ((SECONDS < deadline)) || break
+    sleep 1
+  done
+  if [[ $want == code ]]; then echo "$code"; else cat "$body"; fi
+  rm -f "$body"
 }
 
 log() {
@@ -68,10 +120,10 @@ finish() {
 
 register() {  # id archivo-del-bot
   local status
-  status=$(curl -s -o /dev/null -w '%{http_code}' -H 'Content-Type: application/octet-stream' \
+  status=$(api --code "/api/v1/competitors?name=$1&filename=bot.py&competitor_id=$1" \
+    -H 'Content-Type: application/octet-stream' \
     -H "Idempotency-Key: scenario-$1-$(sha256sum "$2" | cut -c1-16)" \
-    --data-binary "@$2" \
-    "$API/api/v1/competitors?name=$1&filename=bot.py&competitor_id=$1")
+    --data-binary "@$2")
   [[ "$status" == 201 ]] || { log "No se pudo registrar $1 (HTTP $status)"; exit 2; }
 }
 
@@ -100,7 +152,7 @@ wait_followers() {  # cada cliente termina cuando su torneo es terminal; une cli
   cat "$RESULTS"/client-*.jsonl > "$RESULTS/client.jsonl"
 }
 
-state() { curl -s "$API/api/v1/tournaments/$1" | "$PY" -c 'import json,sys; print(json.load(sys.stdin)["state"])'; }
+state() { api "/api/v1/tournaments/$1" | "$PY" -c 'import json,sys; print(json.load(sys.stdin)["state"])'; }
 
 wait_terminal() {  # id segundos
   local deadline=$((SECONDS + $2)) s
@@ -114,21 +166,23 @@ wait_terminal() {  # id segundos
 
 wait_event() {  # torneo tipo segundos → imprime el evento (JSON) o nada
   "$PY" - "$API" "$1" "$2" "$3" <<'EOF'
-import json, sys, time, urllib.request
-api, tournament, kind, seconds = sys.argv[1], sys.argv[2], sys.argv[3], float(sys.argv[4])
-deadline = time.monotonic() + seconds
+import http.client, json, sys, time, urllib.request
+apis, tournament, kind = sys.argv[1].split(","), sys.argv[2], sys.argv[3]
+deadline, n = time.monotonic() + float(sys.argv[4]), 0
 while time.monotonic() < deadline:
     try:
-        with urllib.request.urlopen(f"{api}/api/v1/tournaments/{tournament}/events", timeout=2) as r:
+        url = f"{apis[n % len(apis)]}/api/v1/tournaments/{tournament}/events"
+        with urllib.request.urlopen(url, timeout=2) as r:
             for raw in r:
                 line = raw.decode()
                 if line.startswith("data:"):
                     event = json.loads(line[5:])
-                    if event["event_type"] == kind:
+                    if event.get("event_type") == kind:
                         print(json.dumps(event))
                         sys.exit(0)
-    except OSError:
-        pass  # El flujo de un torneo en curso no se cierra: se vuelve a leer.
+    except (OSError, http.client.HTTPException):
+        n += 1  # Sin conexión, 503 o flujo cortado: siguiente dirección.
+    # El flujo de un torneo en curso no se cierra: se vuelve a leer.
     time.sleep(0.2)
 EOF
 }
@@ -136,7 +190,7 @@ EOF
 field() { "$PY" -c "import json,sys; print(json.loads(sys.argv[1])[sys.argv[2]])" "$1" "$2"; }
 
 sample_workers() {  # etiqueta → añade una muestra con hora a workers.log
-  printf '%s %s %s\n' "$(date +%H:%M:%S)" "$1" "$(curl -s --max-time 10 "$API/api/v1/workers")" \
+  printf '%s %s %s\n' "$(date +%H:%M:%S)" "$1" "$(api /api/v1/workers --max-time 10)" \
     >> "$RESULTS/workers.log"
 }
 
@@ -159,22 +213,32 @@ verify_evidence() {  # tm verify sobre todo lo guardado; informe en verify.json
   fi
 }
 
-# --- Acciones sobre el clúster: Docker o local (deploy/local/local-cluster.sh) ---
-COORDINATOR="${TM_COORDINATOR:-tm-coordinator-1}"
-MODE="${TM_SCENARIO_MODE:-}"
-if [[ -z "$MODE" ]]; then
-  if [[ "$(docker container inspect --format '{{.State.Running}}' "$COORDINATOR" 2>/dev/null)" == true ]]; then
-    MODE=docker
+# --- Acciones sobre el coordinador: en Docker, el líder actual (use_leader) ---
+ROLE_PY='import json, urllib.request
+print(json.load(urllib.request.urlopen("http://127.0.0.1:8000/internal/raft/status", timeout=2))["role"])'
+use_leader() {  # Docker: COORDINATOR pasa a ser el contenedor que es líder ahora
+  [[ $MODE == docker ]] || return 0
+  local name deadline=$((SECONDS + 30))
+  while ((SECONDS < deadline)); do
+    for name in tm-coordinator-1 tm-coordinator-2 tm-coordinator-3; do
+      if [[ "$(MSYS_NO_PATHCONV=1 docker exec "$name" python -c "$ROLE_PY" 2>/dev/null)" == leader ]]; then
+        COORDINATOR="$name"
+        return 0
+      fi
+    done
+    sleep 1
+  done
+  log "No hay líder de Raft en 30 s"; exit 2
+}
+own_ready() {  # /ready del propio COORDINATOR (en local, la única dirección)
+  if [[ $MODE == docker ]]; then
+    MSYS_NO_PATHCONV=1 docker exec "$COORDINATOR" python -c \
+      'import urllib.request; urllib.request.urlopen("http://127.0.0.1:8000/ready", timeout=3)'
   else
-    MODE=local
+    curl -sf --max-time 5 "${APIS[0]}/ready"
   fi
-fi
-[[ "$MODE" == docker || "$MODE" == local ]] || { echo "TM_SCENARIO_MODE debe ser docker o local" >&2; exit 2; }
-LOCAL_CLUSTER="bash deploy/local/local-cluster.sh"
-LOCAL_HOME="${TM_LOCAL_HOME:-$HOME/.local/share/tournament-management}"
-LOCAL_DB="postgresql:///tournament_management?host=$LOCAL_HOME/run&port=${TM_LOCAL_PG_PORT:-5433}&user=tm"
-
-coordinator_freeze() {  
+}
+coordinator_freeze() {
   if [[ $MODE == docker ]]; then
     MSYS_NO_PATHCONV=1 docker exec "$COORDINATOR" python -c '
 import os, signal
@@ -196,12 +260,12 @@ coordinator_restore() {  # arranca el coordinador y espera /ready 200; imprime l
   local start=$SECONDS
   if [[ $MODE == docker ]]; then docker start "$COORDINATOR" >/dev/null; else $LOCAL_CLUSTER restore coordinator >/dev/null; fi
   while ((SECONDS - start < 180)); do
-    curl -sf --max-time 5 "$API/ready" >/dev/null && { echo $((SECONDS - start)); return 0; }
+    own_ready >/dev/null 2>&1 && { echo $((SECONDS - start)); return 0; }
     sleep 1
   done
   log "Aviso: el coordinador no quedó listo en 180 s"; echo -1
 }
-db_scalar() {  
+db_scalar() {
   if [[ $MODE == docker ]]; then
     MSYS_NO_PATHCONV=1 docker exec "$COORDINATOR" psql -h /run/postgresql -U tm \
       -d tournament_management -Atc "$1"

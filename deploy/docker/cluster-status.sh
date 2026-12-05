@@ -18,7 +18,12 @@ for name in "${TM_CONTAINERS[@]}"; do
 done
 docker exec tm-coordinator-1 tm doctor --http-host 0.0.0.0
 printf 'Raft:\n'
-for name in "${TM_CONTAINERS[@]}"; do
-  printf '  %s: %s\n' "$name" "$(raft_status "$name")"
+addresses=""
+for ((i = 1; i <= ${#TM_CONTAINERS[@]}; i++)); do
+  name="${TM_CONTAINERS[i - 1]}"
+  address="http://127.0.0.1:$((TM_API_BASE_PORT + i))"
+  addresses+="${addresses:+,}$address"
+  printf '  %s %s: %s\n' "$name" "$address" "$(raft_status "$name")"
 done
-printf 'Infraestructura comprobada. La API publicada es la de tm-coordinator-1; las partidas se juegan en el coordinador que recibe el torneo.\n'
+printf 'Infraestructura comprobada. Cualquier dirección atiende la API y reenvía al líder; las partidas se juegan en el líder.\n'
+printf 'Para los clientes (lib.sh, load.py): export TM_API=%s\n' "$addresses"

@@ -104,13 +104,13 @@ def test_dotenv_read_as_data_and_environment_wins(fake_commands, tmp_path):
     env, _ = fake_commands
     config = tmp_path / "settings.env"
     marker = tmp_path / "executed"
-    config.write_text(f"TM_API_PORT=8765\nTM_IMAGE=fromfile\nIGNORED=$(touch {marker})\n")
+    config.write_text(f"TM_API_BASE_PORT=8765\nTM_IMAGE=fromfile\nIGNORED=$(touch {marker})\n")
     env.update(TM_ENV_FILE=str(config), TM_IMAGE="fromenvironment")
     result = subprocess.run(
         [
             "bash",
             "-c",
-            'source "$1"; printf "%s %s" "$TM_API_PORT" "$TM_IMAGE"',
+            'source "$1"; printf "%s %s" "$TM_API_BASE_PORT" "$TM_IMAGE"',
             "test",
             str(ROOT / "deploy/docker/common.sh"),
         ],
@@ -175,15 +175,16 @@ def test_start_runs_three_raft_coordinators_each_with_its_database(fake_commands
         assert coordinator[coordinator.index("--cpus") + 1] == "2"
         assert coordinator[coordinator.index("--memory") + 1] == "2g"
         assert f"source=tm-postgres-data-{i},target=/var/lib/postgresql/data" in coordinator
-        assert f"source=tm-artifacts-{i},target=/var/lib/tm/artifacts" in coordinator
+        # Los bots viven en la base replicada: no hay volumen de artefactos.
+        assert not any("tm-artifacts" in arg for arg in coordinator)
         assert f"source=tm-state-{i},target=/var/lib/tm" in coordinator
         # La URL de la base la fija la imagen del coordinador: no viaja en el arranque.
         assert env_value(coordinator, "TM_DATABASE_URL") is None
         assert env_value(coordinator, "TM_NODE_ID") == f"c{i}"
         assert env_value(coordinator, "TM_RAFT_MEMBERS") == members
         assert env_value(coordinator, "TM_COORDINATOR_TOKEN") == token
-        # Solo el coordinador 1 publica su puerto: los torneos aún son de cada uno.
-        assert ("--publish" in coordinator) == (i == 1)
+        # Cada coordinador publica su puerto, del 8001 al 8003.
+        assert coordinator[coordinator.index("--publish") + 1] == f"127.0.0.1:{8000 + i}:8000"
     commands = [json.loads(line)[1:] for line in fake_commands[1].read_text().splitlines()]
     images = [args[-1] for args in commands if args[:2] == ["image", "inspect"]]
     assert images == ["tournament-management:step-1.5-coordinator"]

@@ -17,4 +17,4 @@ for name in "${targets[@]}"; do
   docker stop --timeout 20 "$name"
   docker container rm "$name"
 done
-printf 'Contenedores retirados. Los volúmenes de cada coordinador (tm-state-N, tm-postgres-data-N, tm-artifacts-N) y tm-net se conservan para el próximo arranque.\n'
+printf 'Contenedores retirados. Los volúmenes de cada coordinador (tm-state-N, tm-postgres-data-N) y tm-net se conservan para el próximo arranque.\n'

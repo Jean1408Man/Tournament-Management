@@ -139,10 +139,10 @@ salud.
 ### `GET /health` y `GET /ready` (fuera de `/api/v1`)
 
 - **`/health`:** 200 mientras el proceso vive, con su versión.
-- **`/ready`:** comprueba que el disco es escribible, que PostgreSQL tiene las
-  migraciones y que el coordinador está operativo. Da 200 si todo está bien y
-  503 si falla algo, con el detalle en `checks`. Con Ray, la falta de workers no
-  lo cambia: se ve en `/workers`.
+- **`/ready`:** comprueba, para ese nodo, que el disco es escribible, que
+  PostgreSQL tiene las migraciones, que el coordinador está operativo (solo en
+  el líder) y la salud de Raft (`consensus`). Da 200 si todo está bien y 503 si
+  falla algo, con el detalle en `checks` (ver "Versión 1.2.0").
 
 ## Reglas comunes
 
@@ -160,7 +160,7 @@ salud.
 `/internal/artifacts/{hash}`, que usan los workers para descargar los bots con
 un token, no forma parte del contrato.
 
-## Versión 1.2.0 (Fase 2;)
+## Versión 1.2.0 (Fase 2)
 
 Solo añade cosas a la 1.1.0; nada de lo anterior cambia de forma.
 
