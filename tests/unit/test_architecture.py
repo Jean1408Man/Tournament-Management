@@ -18,7 +18,6 @@ ALLOWED = {
     "events": {"events", "shared", "api"},
     "tournaments": {"tournaments", "shared", "events", "api"},
     "execution": {"execution", "shared", "game", "competitors", "tournaments", "events", "api"},
-    "simulation": {"simulation", "shared", "game", "tournaments", "execution"},
     "database": {"database", "shared", "competitors", "tournaments", "events"},
     "api": {"api", "shared", "competitors", "tournaments", "execution", "events"},
     "verification": {"verification", "shared", "tournaments"},

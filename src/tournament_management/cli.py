@@ -35,8 +35,6 @@ def build_parser() -> argparse.ArgumentParser:
             command.add_argument("--artifact-hash", required=True)
     match = commands.add_parser("match", help="Ejecuta una partida local desde una especificación.")
     match.add_argument("--spec", required=True)
-    simulate = commands.add_parser("simulate", help="Simula un torneo local.")
-    simulate.add_argument("--spec", required=True)
     verify = commands.add_parser(
         "verify", help="Comprueba los invariantes sobre una carpeta de evidencia."
     )
@@ -69,8 +67,5 @@ def main() -> None:
         return
     if args.command == "match":
         command_handlers.match(settings, args, parser)
-        return
-    if args.command == "simulate":
-        command_handlers.simulate(settings, args)
         return
     command_handlers.serve(settings, parser)
