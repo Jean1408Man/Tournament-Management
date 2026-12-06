@@ -17,9 +17,11 @@ from tournament_management.shared.logging import JsonFormatter
 
 
 def test_precedence():
-    settings = Settings.load({"http_port": "9000"}, {"TM_HTTP_PORT": "7000", "TM_BACKEND": "ray"})
+    settings = Settings.load(
+        {"http_port": "9000"}, {"TM_HTTP_PORT": "7000", "TM_LOG_LEVEL": "DEBUG"}
+    )
     assert settings.http_port == 9000
-    assert settings.backend == "ray"
+    assert settings.log_level == "DEBUG"
     assert settings.role == "coordinator"
 
 
@@ -28,7 +30,6 @@ def test_precedence():
     [
         {"TM_HTTP_PORT": "wrong"},
         {"TM_HTTP_PORT": "65536"},
-        {"TM_BACKEND": "unknown"},
         {"TM_ROLE": "unknown"},
         {"TM_MAX_RETRIES": "-1"},
         {"TM_LOG_LEVEL": "invalid"},
@@ -41,6 +42,49 @@ def test_precedence():
 def test_invalid_configuration(env):
     with pytest.raises(ValueError):
         Settings.load({}, env)
+
+
+MEMBERS = "c1=http://a:8000,c2=http://b:8000,c3=http://c:8000"
+RAFT = {
+    "TM_NODE_ID": "c1",
+    "TM_RAFT_MEMBERS": MEMBERS,
+    "TM_COORDINATOR_TOKEN": "t" * 16,
+    "TM_DATABASE_URL": "postgresql:///tm",
+}
+
+
+def test_raft_members_include_this_node():
+    settings = Settings.load({}, RAFT)
+    assert settings.members == {"c1": "http://a:8000", "c2": "http://b:8000", "c3": "http://c:8000"}
+    # Sin lista, el coordinador es un grupo de uno con su propia dirección.
+    assert Settings.load({}, {}).members == {"c1": "http://127.0.0.1:8000"}
+
+
+def test_a_listed_group_of_one_needs_no_coordinator_token():
+    settings = Settings.load(
+        {}, {"TM_NODE_ID": "solo", "TM_RAFT_MEMBERS": "solo=http://a:8000",
+             "TM_DATABASE_URL": "postgresql:///tm"},
+    )
+    assert settings.members == {"solo": "http://a:8000"}
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"TM_RAFT_MEMBERS": "c1=http://a:8000,c2=http://b:8000"},
+        {"TM_RAFT_MEMBERS": MEMBERS + ",c1=http://d:8000"},
+        {"TM_RAFT_MEMBERS": "c1=a:8000,c2=http://b:8000,c3=http://c:8000"},
+        {"TM_NODE_ID": "c9"},
+        {"TM_NODE_ID": " "},
+        {"TM_COORDINATOR_TOKEN": "corto"},
+        {"TM_DATABASE_URL": ""},
+        {"TM_HEARTBEAT_MS": "600"},
+        {"TM_ELECTION_TIMEOUT_MAX_MS": "1500"},
+    ],
+)
+def test_invalid_raft_configuration(change):
+    with pytest.raises(ValueError):
+        Settings.load({}, {**RAFT, **change})
 
 
 def test_cli_override_ignores_invalid_lower_priority_value():
@@ -93,7 +137,7 @@ def test_doctor_unwritable_target(tmp_path):
         ("simulate",),
         ("verify",),
         ("serve", "--http-port", "wrong"),
-        ("serve", "--role", "ray-worker"),
+        ("serve", "--role", "worker"),
     ],
 )
 def test_cli_rejects_unsupported_actions(args):

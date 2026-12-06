@@ -8,13 +8,13 @@ from pathlib import Path
 ATTEMPT_MARGIN_MS = 10_000
 # Tope de la espera de laboratorio del worker antes de cada partida.
 MAX_WORKER_DELAY_MS = 60_000
+# Un flujo de eventos sin novedades envía un comentario cada tanto.
+SSE_KEEPALIVE_MS = 15_000
 
 
 @dataclass(frozen=True)
 class Settings:
     role: str = "coordinator"
-    backend: str = "local"
-    ray_address: str = "auto"
     http_host: str = "127.0.0.1"
     http_port: int = 8000
     data_dir: str = "./data"
@@ -28,8 +28,6 @@ class Settings:
     artifact_max_bytes: int = 1048576
     max_retries: int = 3
     retry_delay_ms: int = 1000
-    cancel_grace_ms: int = 5000
-    suspect_cooldown_ms: int = 45000
     capacity_wait_ms: int = 300000
     max_running_attempts: int = 64
     max_active_tournaments: int = 16
@@ -37,15 +35,25 @@ class Settings:
     internal_token: str = ""
     artifact_download_timeout_ms: int = 10000
     worker_delay_ms: int = 0
+    # Raft siempre: sin lista de miembros, el coordinador es un grupo de uno.
+    node_id: str = "c1"
+    raft_members: str = ""
+    coordinator_token: str = ""
+    election_timeout_min_ms: int = 1500
+    election_timeout_max_ms: int = 3000
+    heartbeat_ms: int = 250
+    raft_batch_bytes: int = 4194304
+    raft_rpc_timeout_ms: int = 1000
+    propose_timeout_ms: int = 10000
+    # Espera de un seguidor por cada lectura de la respuesta del líder al reenviar.
+    forward_timeout_ms: int = 20000
 
     def __post_init__(self) -> None:
-        if self.role not in {"coordinator", "ray-head", "ray-worker"}:
-            raise ValueError("TM_ROLE debe ser coordinator, ray-head o ray-worker")
-        if self.backend not in {"local", "ray"}:
-            raise ValueError("TM_BACKEND debe ser local o ray")
+        if self.role != "coordinator":
+            raise ValueError("TM_ROLE debe ser coordinator")
         if self.log_level not in {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}:
             raise ValueError("TM_LOG_LEVEL inválido")
-        for name in ("ray_address", "http_host", "data_dir"):
+        for name in ("http_host", "data_dir"):
             if not getattr(self, name).strip():
                 raise ValueError(f"TM_{name.upper()} no puede estar vacío")
         if self.database_url and not self.database_url.startswith(("postgresql://", "postgres://")):
@@ -61,15 +69,39 @@ class Settings:
             "memory_limit_bytes",
             "output_limit_bytes",
             "artifact_max_bytes",
-            "cancel_grace_ms",
-            "suspect_cooldown_ms",
             "capacity_wait_ms",
             "max_running_attempts",
             "max_active_tournaments",
             "artifact_download_timeout_ms",
+            "election_timeout_min_ms",
+            "election_timeout_max_ms",
+            "heartbeat_ms",
+            "raft_batch_bytes",
+            "raft_rpc_timeout_ms",
+            "propose_timeout_ms",
+            "forward_timeout_ms",
         ):
             if getattr(self, name) <= 0:
                 raise ValueError(f"TM_{name.upper()} debe ser positivo")
+        if not 3 * self.heartbeat_ms <= self.election_timeout_min_ms < self.election_timeout_max_ms:
+            raise ValueError("Se requiere 3 x latido <= elección mínima < elección máxima")
+        if self.forward_timeout_ms <= max(self.propose_timeout_ms, SSE_KEEPALIVE_MS):
+            raise ValueError(
+                "TM_FORWARD_TIMEOUT_MS debe superar TM_PROPOSE_TIMEOUT_MS y el keepalive "
+                f"de los flujos ({SSE_KEEPALIVE_MS} ms)"
+            )
+        if not self.node_id.strip():
+            raise ValueError("TM_NODE_ID no puede estar vacío")
+        if self.raft_members:
+            members = self.members
+            if len(members) == 2:
+                raise ValueError("TM_RAFT_MEMBERS necesita 1 o al menos 3 coordinadores")
+            if self.node_id not in members:
+                raise ValueError("TM_NODE_ID debe ser uno de los miembros de TM_RAFT_MEMBERS")
+            if len(members) > 1 and len(self.coordinator_token) < 16:
+                raise ValueError("TM_COORDINATOR_TOKEN debe tener al menos 16 caracteres")
+            if not self.database_url:
+                raise ValueError("Raft requiere TM_DATABASE_URL")
         if not 0 <= self.worker_delay_ms <= MAX_WORKER_DELAY_MS:
             raise ValueError(f"TM_WORKER_DELAY_MS debe estar entre 0 y {MAX_WORKER_DELAY_MS}")
         if self.max_retries < 0 or self.retry_delay_ms < 0:
@@ -108,6 +140,22 @@ class Settings:
                     raise ValueError(f"TM_{name.upper()} debe ser un entero") from exc
             resolved[name] = value
         return cls(**resolved)
+
+    @property
+    def members(self) -> dict[str, str]:
+        """TM_RAFT_MEMBERS: id=http://host:puerto,... con todos, incluido este nodo.
+
+        Sin lista, el grupo es solo este nodo.
+        """
+        if not self.raft_members.strip():
+            return {self.node_id: f"http://{self.http_host}:{self.http_port}"}
+        members: dict[str, str] = {}
+        for item in filter(None, (part.strip() for part in self.raft_members.split(","))):
+            name, _, url = (text.strip() for text in item.partition("="))
+            if not name or name in members or not url.startswith("http://"):
+                raise ValueError("TM_RAFT_MEMBERS debe ser id=http://host:puerto,... sin repetir")
+            members[name] = url.rstrip("/")
+        return members
 
     @property
     def data_path(self) -> Path:

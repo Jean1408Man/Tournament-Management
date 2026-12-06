@@ -1,8 +1,8 @@
-"""Registro durable: validar → publicar bytes → confirmar metadatos disponibles.
+"""Registro durable: validar en el líder y guardar bytes y metadatos juntos.
 
-No hay transacción distribuida entre archivos y PostgreSQL. Este orden admite
-objetos huérfanos si falla SQL, pero impide anunciar una subida parcial. Nunca
-se elimina un objeto al fallar SQL: otra inscripción podría estar usándolo.
+Los bytes van en la base, en la misma transacción que el hash, la clave y el
+bot: no hay archivos huérfanos ni un bot anunciado sin sus bytes. Con Raft,
+`save()` es lo que se aplica en cada coordinador.
 """
 
 import hashlib
@@ -12,7 +12,7 @@ from pathlib import PurePath
 from typing import BinaryIO
 from uuid import uuid4
 
-from tournament_management.competitors.artifact_store import ArtifactIntegrityError, ArtifactStore
+from tournament_management.competitors.artifact_store import ArtifactIntegrityError, verify
 from tournament_management.competitors.model import ArtifactSpec, RegisteredCompetitor
 from tournament_management.shared.errors import ConflictError
 from tournament_management.shared.messages import require_id
@@ -23,14 +23,12 @@ class CompetitorService:
     def __init__(
         self,
         work_factory: Callable[[], UnitOfWork],
-        store: ArtifactStore,
         *,
         max_bytes: int = 1_048_576,
     ) -> None:
         if type(max_bytes) is not int or max_bytes <= 0:
             raise ValueError("El límite de subida debe ser positivo")
         self.work_factory = work_factory
-        self.store = store
         self.max_bytes = max_bytes
 
     def register(
@@ -73,9 +71,23 @@ class CompetitorService:
         # sin ID explícito recupere el recurso original, incluso tras reiniciar.
         request = {"name": name, "competitor_id": competitor_id, "artifact": artifact.to_json()}
         digest = hashlib.sha256(json.dumps(request, sort_keys=True).encode()).hexdigest()
-        published_hash = self.store.put(content)
-        if published_hash != artifact.artifact_hash:
-            raise ArtifactIntegrityError("El almacén publicó un hash diferente")
+        return self.save(registered, content, digest=digest, idempotency_key=idempotency_key)
+
+    def save(
+        self,
+        registered: RegisteredCompetitor,
+        content: bytes,
+        *,
+        digest: str,
+        idempotency_key: str,
+    ) -> RegisteredCompetitor:
+        """Clave, bytes y bot en una transacción; repetir la clave da el original."""
+        artifact = registered.artifact
+        if (
+            hashlib.sha256(content).hexdigest() != artifact.artifact_hash
+            or len(content) != artifact.size_bytes
+        ):
+            raise ArtifactIntegrityError("Los bytes no corresponden al hash registrado")
         with self.work_factory() as work:
             identifier = work.idempotency.claim(
                 "competitor.register",
@@ -89,6 +101,7 @@ class CompetitorService:
                 protocol=artifact.protocol,
                 protocol_version=artifact.protocol_version,
                 runtime=artifact.runtime,
+                content=content,
             )
             work.registry.mark_available(artifact.artifact_hash)
             existing = work.registry.find_competitor(identifier)
@@ -97,30 +110,31 @@ class CompetitorService:
                     raise ConflictError("El identificador ya pertenece a otro bot")
                 registered = existing
             else:
-                work.registry.add_competitor(identifier, name, artifact.artifact_hash)
+                work.registry.add_competitor(identifier, registered.name, artifact.artifact_hash)
                 registered = RegisteredCompetitor(
                     competitor_id=identifier,
-                    name=name,
+                    name=registered.name,
                     artifact=artifact,
                 )
             work.commit()
         return registered
 
     def get(self, competitor_id: str) -> RegisteredCompetitor:
-        with self.work_factory() as work:
-            registered = work.registry.get_competitor(competitor_id)
-        content = self.store.get(registered.artifact.artifact_hash)
-        if len(content) != registered.artifact.size_bytes:
-            raise ArtifactIntegrityError("El tamaño no coincide con los metadatos registrados")
+        registered, _ = self._load(competitor_id)
         return registered
 
     def content(self, competitor_id: str) -> bytes:
+        _, content = self._load(competitor_id)
+        return content
+
+    def _load(self, competitor_id: str) -> tuple[RegisteredCompetitor, bytes]:
         with self.work_factory() as work:
             registered = work.registry.get_competitor(competitor_id)
-        content = self.store.get(registered.artifact.artifact_hash)
+            content = work.registry.content(registered.artifact.artifact_hash)
+        verify(content, registered.artifact.artifact_hash, self.max_bytes)
         if len(content) != registered.artifact.size_bytes:
             raise ArtifactIntegrityError("El tamaño no coincide con los metadatos registrados")
-        return content
+        return registered, content
 
     def _read(self, source: BinaryIO) -> bytes:
         chunks = []

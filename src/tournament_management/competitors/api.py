@@ -10,7 +10,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
 
 from tournament_management.api.common import Identifier, Name
-from tournament_management.api.dependencies import IdempotencyKey, Services
+from tournament_management.api.dependencies import ConfirmedServices, IdempotencyKey, Services
 from tournament_management.api.errors import ApiError
 from tournament_management.competitors.artifact_store import ArtifactIntegrityError
 from tournament_management.competitors.model import validate_artifact_hash
@@ -79,7 +79,7 @@ async def register(
 
 
 @router.get("/{competitor_id}", response_model=CompetitorResponse)
-def get_competitor(competitor_id: Identifier, runtime: Services) -> dict:
+def get_competitor(competitor_id: Identifier, runtime: ConfirmedServices) -> dict:
     return asdict(runtime.competitors.get(competitor_id))
 
 
@@ -104,8 +104,7 @@ def download_artifact(
     except ValueError as exc:
         raise ApiError(404, "not_found", "El recurso no existe o no está disponible") from exc
     except ArtifactIntegrityError as exc:
-        if isinstance(exc.__cause__, FileNotFoundError):
+        if isinstance(exc.__cause__, KeyError):
             raise ApiError(404, "not_found", "El recurso no existe o no está disponible") from exc
-        # El archivo del coordinador no supera su propia verificación: no se sirve.
         raise
     return Response(content, media_type="application/octet-stream")

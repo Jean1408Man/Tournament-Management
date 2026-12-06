@@ -373,7 +373,7 @@ function chooseLog(source) {
         .map((k) => `${k.split("_")[0]}=${j[k]}`).join(" ");
       text = `${(j.timestamp || "").slice(11, 19)} ${level.padEnd(7)} ${j.logger}: ${j.message}`
         + (ids ? `  [${ids}]` : "") + (j.exception ? "\n" + j.exception : "");
-    } catch { /* línea que no es JSON (Ray, Uvicorn al arrancar…) */ }
+    } catch { /* línea que no es JSON (PostgreSQL, Uvicorn al arrancar…) */ }
     const box = $("logs"), atEnd = box.scrollTop + box.clientHeight >= box.scrollHeight - 30;
     const line = el("div", text, "log-" + level);
     line.dataset.level = levels[level] || 20;

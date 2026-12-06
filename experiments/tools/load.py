@@ -12,16 +12,19 @@ cliente y el orden siempre la sequence.
 Las métricas usan PYTHONPATH=src (formatos del servidor, sin dependencias).
 
 Uso: PYTHONPATH=src python experiments/tools/load.py --out DIR \\
-       --mix round_robin:8x1,elimination:4x3 [--bot slow] [--api URL]
+       --mix round_robin:8x1,elimination:4x3 [--bot slow] [--api URL,URL,...]
 `dump` también lo usa lib.sh: python experiments/tools/load.py dump API TORNEO DIR
 Los escenarios de fallo crean con `create API DIR CUERPO` y escuchan
 con `follow API DIR TORNEO`; cada torneo deja client-<torneo>.jsonl.
 `metrics DIR` recalcula metrics.json de una carpeta ya guardada.
+API es una lista de coordinadores separada por comas (ver Api).
 """
 
 import argparse
 import hashlib
+import http.client
 import json
+import os
 import statistics
 import sys
 import threading
@@ -33,6 +36,8 @@ from datetime import datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+RETRY_S = float(os.environ.get("TM_CLIENT_RETRY_S", "30"))
+DOCKER_API = "http://127.0.0.1:8001,http://127.0.0.1:8002,http://127.0.0.1:8003"
 
 
 def request(method, url, data=None, headers=None):
@@ -45,47 +50,85 @@ def request(method, url, data=None, headers=None):
             return error.code, dict(error.headers), json.loads(error.read() or b"null")
 
 
+class Api:
+    """Coordinadores separados por comas. Empieza por el último que respondió
+    y pasa al siguiente si no hay conexión o da 503; repite la misma petición,
+    con la misma Idempotency-Key, hasta TM_CLIENT_RETRY_S segundos."""
+
+    def __init__(self, addresses):
+        self.addresses = addresses.split(",")
+        self.current = 0  # compartido por los hilos: basta con que sea uno válido
+
+    @property
+    def url(self):
+        return self.addresses[self.current]
+
+    def next(self):
+        self.current = (self.current + 1) % len(self.addresses)
+
+    def request(self, method, path, data=None, headers=None):
+        deadline = time.monotonic() + RETRY_S
+        tries = 0
+        while True:
+            try:
+                answer = request(method, self.url + path, data, headers)
+                if answer[0] != 503:
+                    return answer
+            except OSError:
+                if time.monotonic() > deadline:
+                    raise
+            else:
+                if time.monotonic() > deadline:
+                    return answer
+            self.next()
+            tries += 1
+            if tries % len(self.addresses) == 0:  # una vuelta entera sin éxito
+                time.sleep(1)
+
+
 def dump(api, tournament, out):
     """Torneo, todas las partidas y el historial completo, como en lib.sh."""
-    base = f"{api}/api/v1/tournaments/{tournament}"
+    path = f"/api/v1/tournaments/{tournament}"
 
     def save(name, data):
         with open(f"{out}/{tournament}.{name}.json", "w", encoding="utf-8") as f:
             json.dump(data, f, indent=1)
 
-    save("tournament", request("GET", base)[2])
+    save("tournament", api.request("GET", path)[2])
     items, total = [], None
     while total is None or len(items) < total:  # la API sirve como mucho 100 por página
-        page = request("GET", f"{base}/matches?offset={len(items)}&limit=100")[2]
+        page = api.request("GET", f"{path}/matches?offset={len(items)}&limit=100")[2]
         items, total = items + page["items"], page["total"]
         if not page["items"]:
             break
     save("matches", {"items": items, "total": total})
-    events, closed = listen(base, deadline=time.monotonic() + 60)
+    events, closed = listen(api, path, deadline=time.monotonic() + 60)
     if not closed:
         print(f"Aviso: el historial de {tournament} no llegó al final", file=sys.stderr)
     save("events", events)
 
 
-def listen(base, deadline, on_event=None):
-    """Lee el SSE hasta que el servidor lo cierra (torneo terminal); reanuda
-    tras el último evento si se corta. Devuelve (eventos, cerrado)."""
+def listen(api, path, deadline, on_event=None):
+    """Lee el SSE hasta que el servidor lo cierra (torneo terminal). Si se corta
+    o llega stream.error (base caída o líder cambiado), reanuda tras el último
+    evento en la siguiente dirección. Devuelve (eventos, cerrado)."""
     events = []
     while time.monotonic() < deadline:
         after = events[-1]["sequence"] if events else 0
         try:
-            with urllib.request.urlopen(f"{base}/events?after={after}", timeout=20) as r:
+            with urllib.request.urlopen(f"{api.url}{path}/events?after={after}", timeout=20) as r:
                 for raw in r:
                     line = raw.decode()
                     if line.startswith("data:"):
                         event = json.loads(line[5:])
-                        if "sequence" not in event:  # stream.error: la base falló a mitad
+                        if "sequence" not in event:  # stream.error
                             raise ConnectionError(event)
                         events.append(event)
                         if on_event:
                             on_event(event)
             return events, True
-        except OSError:
+        except (OSError, http.client.HTTPException):
+            api.next()
             time.sleep(0.5)
     return events, False
 
@@ -109,9 +152,9 @@ class Client:
         query = urllib.parse.urlencode(
             {"name": competitor_id, "filename": "bot.py", "competitor_id": competitor_id}
         )
-        status, _, body = request(
+        status, _, body = self.api.request(
             "POST",
-            f"{self.api}/api/v1/competitors?{query}",
+            f"/api/v1/competitors?{query}",
             data=source,
             headers={
                 "Content-Type": "application/octet-stream",
@@ -123,16 +166,20 @@ class Client:
 
     def post(self, tournament_id, body):
         payload = json.dumps({**body, "tournament_id": tournament_id}).encode()
-        return request(
+        return self.api.request(
             "POST",
-            f"{self.api}/api/v1/tournaments",
+            "/api/v1/tournaments",
             data=payload,
             headers={"Content-Type": "application/json", "Idempotency-Key": tournament_id},
         )
 
     def follow(self, tournament_id, deadline):
-        base = f"{self.api}/api/v1/tournaments/{tournament_id}"
-        listen(base, deadline, lambda e: self.note("event", tournament_id, event=e))
+        listen(
+            self.api,
+            f"/api/v1/tournaments/{tournament_id}",
+            deadline,
+            lambda e: self.note("event", tournament_id, event=e),
+        )
 
     def run(self, tournament_id, body, deadline):
         """Crea (respetando 429), escucha en vivo hasta el final y guarda la evidencia."""
@@ -191,7 +238,10 @@ def sample_workers(api, out, stop):
     """Intentos en marcha por worker cada 0,5 s, hasta que se pida parar."""
     with open(Path(out) / "workers.jsonl", "a", encoding="utf-8") as log:
         while not stop.wait(0.5):
-            status, _, workers = request("GET", f"{api}/api/v1/workers")
+            try:
+                status, _, workers = api.request("GET", "/api/v1/workers")
+            except OSError:
+                continue
             if status == 200:
                 running = {w["worker_id"]: w["running_attempts"] for w in workers}
                 log.write(json.dumps({"at": time.time(), "running": running}) + "\n")
@@ -285,12 +335,12 @@ def metrics(out):
 
 def main():
     if sys.argv[1:2] == ["dump"]:
-        dump(*sys.argv[2:5])
+        dump(Api(sys.argv[2]), *sys.argv[3:5])
         return
     if sys.argv[1:2] == ["create"]:  # create API DIR CUERPO_JSON → imprime el código HTTP
         api, out, body = sys.argv[2], sys.argv[3], json.loads(sys.argv[4])
         tournament_id = body["tournament_id"]
-        client = Client(api, out, f"client-{tournament_id}.jsonl")
+        client = Client(Api(api), out, f"client-{tournament_id}.jsonl")
         status, _, answer = client.post(tournament_id, body)
         if status == 202:
             client.note("created", tournament_id, status=status)
@@ -300,7 +350,7 @@ def main():
         return
     if sys.argv[1:2] == ["follow"]:  # follow API DIR TORNEO: escucha hasta que sea terminal
         api, out, tournament_id = sys.argv[2:5]
-        Client(api, out, f"client-{tournament_id}.jsonl").follow(
+        Client(Api(api), out, f"client-{tournament_id}.jsonl").follow(
             tournament_id, time.monotonic() + 1800
         )
         return
@@ -310,7 +360,7 @@ def main():
         print(json.dumps({k: v for k, v in result.items() if k != "tournaments"}))
         return
     parser = argparse.ArgumentParser(description="Generador de carga de la etapa 5.1")
-    parser.add_argument("--api", default="http://127.0.0.1:8000")
+    parser.add_argument("--api", default=DOCKER_API, help="direcciones separadas por comas")
     parser.add_argument("--out", required=True)
     parser.add_argument("--mix", default="round_robin:6x1,elimination:4x3")
     parser.add_argument("--bot", default="slow", help="bots/<bot>.py; varios con comas")
@@ -321,7 +371,8 @@ def main():
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     mix = parse_mix(args.mix)
-    client = Client(args.api, out)
+    api = Api(args.api)
+    client = Client(api, out)
     # Varios bots separados por comas se reparten por turnos entre los participantes.
     bots = args.bot.split(",")
     competitors = []
@@ -331,7 +382,7 @@ def main():
         client.register(competitors[-1], (ROOT / "bots" / f"{bot}.py").read_bytes())
     deadline = time.monotonic() + args.timeout
     stop = threading.Event()
-    sampler = threading.Thread(target=sample_workers, args=(args.api, out, stop), daemon=True)
+    sampler = threading.Thread(target=sample_workers, args=(api, out, stop), daemon=True)
     sampler.start()
     threads = []
     for index, (format_name, size) in enumerate(mix, 1):

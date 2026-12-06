@@ -35,7 +35,7 @@ LOCAL_HOME = Path(os.environ.get(
 LOCAL_DB = (f"postgresql:///tournament_management?host={LOCAL_HOME}/run"
             f"&port={os.environ.get('TM_LOCAL_PG_PORT', '5433')}&user=tm")
 MAX_WORKER = 16
-LOG_SOURCE = re.compile(r"^(coordinator|head|tm-worker-\d{1,2})$")
+LOG_SOURCE = re.compile(r"^(coordinator(-\d)?|head|tm-worker-\d{1,2})$")
 TOURNAMENT_ID = re.compile(r"^[A-Za-z0-9._:-]{1,200}$")
 RESULTS_LINE = re.compile(r"resultados en (experiments/results/[^\s)]+)")
 
@@ -57,7 +57,7 @@ def detect_mode() -> str:
     try:
         out = subprocess.run(
             ["docker", "container", "inspect", "--format", "{{.State.Running}}",
-             "tm-coordinator"], capture_output=True, text=True, timeout=10)
+             "tm-coordinator-1"], capture_output=True, text=True, timeout=10)
         if out.stdout.strip() == "true":
             return "docker"
         available = subprocess.run(["docker", "info", "--format", "{{.ServerVersion}}"],
@@ -85,24 +85,17 @@ LOAD_MIXES = {
                  "--bot", "optimal"],
 }
 DESCRIPTIONS = {
-    "cluster-start": "Levanta PostgreSQL, el head de Ray, 4 workers y el coordinador (1–2 min). "
-                     "La espera (s) retrasa cada partida en el worker para poder matarlo o "
-                     "pausarlo; 0 = sin espera.",
+    "cluster-start": "Levanta el coordinador con su PostgreSQL; las partidas se juegan en él. "
+                     "La espera (s) retrasa cada partida para poder matarlo o pausarlo; "
+                     "0 = sin espera.",
     "cluster-stop": "Detiene todo; los torneos guardados se conservan.",
     "cluster-status": "Comprueba cada pieza e imprime la configuración del coordinador.",
     "worker-add": "Une un worker nuevo al clúster: más partidas a la vez.",
     "worker-fail": "Mata un worker de golpe; sus partidas se repiten en otro.",
     "worker-recover": "Vuelve a arrancar un worker caído.",
-    "scenario:cancelled-tournament": "Cancela con partidas en marcha: nada más se acepta.",
     "scenario:coordinator-restart": "Mata y rearranca el coordinador: no se pierde nada.",
     "scenario:faulty-bot": "Siete bots defectuosos contra el óptimo: pierden ellos, no el worker.",
-    "scenario:head-loss": "Mata el head de Ray y aplica la recuperación de OPERATIONS.md.",
-    "scenario:late-result": "Entrega un resultado viejo tras un reintento: se descarta.",
-    "scenario:worker-loss": "Mata el worker de una partida: se repite en otro, sin derrotas.",
-    "scenario:worker-partition": "Corta 60 s la red de un worker: un único resultado aceptado.",
-    "scenario:worker-pause": "Congela un worker 100 s: vence el plazo y se reintenta.",
-    "scenario:worker-pause-40": "Congela un worker 40 s: el árbitro lo detecta y se reintenta.",
-    "load-lenta": "22 partidas largas con bots lentos: los 4 workers ocupados a la vez.",
+    "load-lenta": "22 partidas largas con bots lentos, varias a la vez.",
     "load-nim": "134 partidas rápidas con el bot óptimo: mide al coordinador.",
     "tournament": "Un torneo a tu medida: formato, bots y montones.",
     "verify": "Comprueba las reglas I1–I6 sobre la evidencia de una ejecución.",
@@ -114,7 +107,7 @@ MAX_DELAY_S = 60  # tope de TM_WORKER_DELAY_MS (config.MAX_WORKER_DELAY_MS) en s
 
 def scenarios(mode: str) -> list[str]:
     names = sorted(p.stem for p in (PROJECT / "experiments/scenarios").glob("*.sh"))
-    return [n for n in names if n != "load" and not (mode == "local" and n == "worker-partition")]
+    return [n for n in names if n != "load"]
 
 
 def bots() -> list[str]:
@@ -164,7 +157,6 @@ def catalog(mode: str) -> list[dict]:
         ("worker-recover", "Workers", "Recuperar worker", "worker-down"),
     ]
     items += [(f"scenario:{n}", "Escenarios", n, None) for n in scenarios(mode)]
-    items.append(("scenario:worker-pause-40", "Escenarios", "worker-pause (40 s)", None))
     items += [(k, "Carga", v[0], None) for k, v in LOAD_MIXES.items()]
     items.append(("tournament", "Torneo a medida", "Crear torneo", "tournament"))
     items.append(("verify", "Verificar", "tm verify", "results"))
@@ -236,9 +228,6 @@ def build_command(mode: str, command: str, arg: object,
                 "--evidence", f"experiments/results/{arg}"], env
     if command.startswith("scenario:"):
         scenario = command.split(":", 1)[1]
-        if scenario == "worker-pause-40":
-            env["TM_PAUSE_SECONDS"] = "40"
-            scenario = "worker-pause"
         if scenario not in scenarios(mode):
             raise ValueError("escenario desconocido")
         return [bash, f"experiments/scenarios/{scenario}.sh"], env
@@ -250,8 +239,6 @@ def build_command(mode: str, command: str, arg: object,
         env["MSYS_NO_PATHCONV"] = "1"  # como campaign.sh: rutas a docker sin convertir
         scripts = {"cluster-start": "start-cluster.sh", "cluster-stop": "stop-cluster.sh",
                    "cluster-status": "cluster-status.sh"}
-        if command == "cluster-start":
-            env["TM_BACKEND"] = "ray"
         if command in scripts:
             return [bash, f"deploy/docker/{scripts[command]}"], env
         if command == "worker-add":
@@ -287,7 +274,7 @@ def warning(mode: str) -> str:
                     "WSL, arranca el panel dentro de WSL con TM_UI_MODE=local.")
         running = subprocess.run(
             ["docker", "container", "inspect", "--format", "{{.State.Running}}",
-             "tm-coordinator"], capture_output=True, text=True, timeout=10)
+             "tm-coordinator-1"], capture_output=True, text=True, timeout=10)
         if running.stdout.strip() != "true":
             return ("Clúster Docker apagado. Pulsa Arrancar; si quedaron contenedores "
                     "detenidos, usa primero Parar para retirarlos.")
@@ -384,7 +371,7 @@ def query(mode: str, sql: str) -> object:
     """Consulta de solo lectura (como db_scalar de lib.sh) que devuelve un JSON."""
     readonly = "-c default_transaction_read_only=on"
     if mode == "docker":
-        argv = ["docker", "exec", "-e", f"PGOPTIONS={readonly}", "tm-coordinator",
+        argv = ["docker", "exec", "-e", f"PGOPTIONS={readonly}", "tm-coordinator-1",
                 "psql", "-h", "/run/postgresql", "-U", "tm", "-d", "tournament_management",
                 "-Atc", sql]
         env = None
@@ -408,7 +395,7 @@ def log_sources(mode: str) -> list[str]:
     if mode == "docker":
         out = subprocess.run(["docker", "ps", "-a", "--filter", "name=tm-", "--format",
                               "{{.Names}}"], capture_output=True, text=True, timeout=10)
-        names = [n.removeprefix("tm-") if n in ("tm-coordinator", "tm-head") else n
+        names = [n.removeprefix("tm-") if n.startswith("tm-coordinator") or n == "tm-head" else n
                  for n in out.stdout.split()]
     else:
         names = [p.stem for p in (LOCAL_HOME / "logs").glob("*.log")]
@@ -595,7 +582,8 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError("origen de logs no válido")
         self.start_sse()
         if self.mode == "docker":
-            name = f"tm-{source}" if source in ("coordinator", "head") else source
+            prefixed = source.startswith("coordinator") or source == "head"
+            name = f"tm-{source}" if prefixed else source
             process = subprocess.Popen(
                 ["docker", "logs", "-f", "--tail", "200", name], stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT)

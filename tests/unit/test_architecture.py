@@ -1,6 +1,7 @@
 """Guardas estáticas de dependencias; también recorren imports dentro de funciones."""
 
 import ast
+import re
 from importlib.util import resolve_name
 from pathlib import Path
 
@@ -17,20 +18,16 @@ ALLOWED = {
     "events": {"events", "shared", "api"},
     "tournaments": {"tournaments", "shared", "events", "api"},
     "execution": {"execution", "shared", "game", "competitors", "tournaments", "events", "api"},
-    "cluster": {"cluster", "shared", "execution"},
-    "simulation": {"simulation", "shared", "game", "tournaments", "execution"},
     "database": {"database", "shared", "competitors", "tournaments", "events"},
     "api": {"api", "shared", "competitors", "tournaments", "execution", "events"},
     "verification": {"verification", "shared", "tournaments"},
+    "consensus": {"consensus", "shared", "api"},
+    "replication": {
+        "replication", "shared", "competitors", "tournaments", "events", "database",
+    },
 }
 HTTP = {"fastapi", "starlette", "pydantic", "uvicorn", "requests", "httpx"}
 DATABASE = {"psycopg", "sqlite3", "sqlalchemy"}
-
-
-def ray_allowed(module: str) -> bool:
-    return module.startswith("tournament_management.cluster.ray_") or (
-        module == "tournament_management.execution.backends.ray"
-    )
 
 
 def http_allowed(module: str, owner: str) -> bool:
@@ -55,8 +52,8 @@ def violations(source: str, module: str, *, package: bool = False) -> list[str]:
             continue
         for imported in imports:
             top = imported.split(".")[0]
-            if top == "ray" and not ray_allowed(module):
-                errors.append(f"{module}: Ray fuera de cluster/ray_*")
+            if top == "ray":
+                errors.append(f"{module}: Ray está prohibido desde la Fase 2")
             if top in HTTP and not http_allowed(module, owner):
                 errors.append(f"{module}: HTTP fuera de api.py/schemas.py {imported}")
             if top in DATABASE and owner not in {"", "database"}:
@@ -114,8 +111,6 @@ def test_guard_rejects_forbidden_imports(source: str, module: str) -> None:
 @pytest.mark.parametrize(
     ("source", "module"),
     [
-        ("import ray", "tournament_management.cluster.ray_probe"),
-        ("import ray", "tournament_management.execution.backends.ray"),
         ("from ..tournaments import service", "tournament_management.execution.coordinator"),
         ("from fastapi import APIRouter", "tournament_management.tournaments.api"),
         ("from . import common", "tournament_management.api.routes"),
@@ -125,3 +120,21 @@ def test_guard_rejects_forbidden_imports(source: str, module: str) -> None:
 )
 def test_guard_accepts_allowed_imports(source: str, module: str) -> None:
     assert not violations(source, module)
+
+
+def test_ray_is_gone_from_code_dependencies_and_scripts() -> None:
+    # La documentación (*.md) se actualiza en las etapas 4 y 5 del plan.
+    word = re.compile(r"\bray\b", re.IGNORECASE)
+    paths = [ROOT / "pyproject.toml", ROOT / "uv.lock", ROOT / ".env.example"]
+    for folder in ("src", "tests", "deploy", "experiments", "ui", ".github"):
+        paths += (ROOT / folder).rglob("*")
+    found = [
+        str(path.relative_to(ROOT))
+        for path in paths
+        if path.is_file()
+        and path.suffix not in {".md", ".pyc"}
+        and path.name != "test_architecture.py"
+        and "results" not in path.relative_to(ROOT).parts
+        and word.search(path.read_text(encoding="utf-8", errors="ignore"))
+    ]
+    assert not found, found

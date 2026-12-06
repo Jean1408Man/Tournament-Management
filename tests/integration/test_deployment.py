@@ -1,6 +1,5 @@
 """Despliegue sin Docker ni descargas: contratos de roles, límites y propiedad."""
 
-import asyncio
 import json
 import os
 import signal
@@ -8,129 +7,11 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import Mock
 
 import pytest
 
-from tournament_management.app import create_app
-from tournament_management.cluster.ray_connection import RayConnection
-from tournament_management.cluster.ray_topology import validate_topology
-from tournament_management.config import Settings
-from tournament_management.execution.backend import ExecutionError
-
 ROOT = Path(__file__).resolve().parents[2]
-
-
-@pytest.fixture
-def fake_ray(monkeypatch):
-    module = SimpleNamespace(
-        init=Mock(),
-        shutdown=Mock(),
-        is_initialized=Mock(return_value=False),
-        nodes=Mock(
-            return_value=[
-                {"NodeID": "h", "NodeManagerAddress": "head", "Alive": True, "Resources": {}},
-                {
-                    "NodeID": "w",
-                    "NodeManagerAddress": "worker",
-                    "Alive": True,
-                    "Resources": {"CPU": 1, "tm_worker": 1},
-                },
-                {"NodeID": "old", "NodeManagerAddress": "old", "Alive": False, "Resources": {}},
-            ]
-        ),
-    )
-    monkeypatch.setitem(sys.modules, "ray", module)
-    return module
-
-
-def test_explicit_client_address_required():
-    for address in ("auto", "tm-head:6379", "ray://"):
-        with pytest.raises(ValueError):
-            RayConnection(address)
-
-
-def test_connection_and_cleanup(fake_ray):
-    connection = RayConnection("ray://tm-head:10001")
-    connection.connect()
-    nodes = connection.snapshot()
-    validate_topology(nodes, 1)
-    assert len(nodes) == 2
-    fake_ray.init.assert_called_once_with(
-        address="ray://tm-head:10001",
-        logging_level="ERROR",
-        log_to_driver=False,
-    )
-    connection.close()
-    connection.close()
-    fake_ray.shutdown.assert_called_once()
-    with pytest.raises(ExecutionError):
-        connection.snapshot()
-
-
-def test_failure_is_translated(fake_ray):
-    fake_ray.init.side_effect = RuntimeError("middleware error")
-    with pytest.raises(ExecutionError):
-        RayConnection("ray://tm-head:10001").connect()
-    fake_ray.shutdown.assert_called_once()
-
-
-def test_foreign_connection_is_not_closed(fake_ray):
-    fake_ray.is_initialized.return_value = True
-    connection = RayConnection("ray://tm-head:10001")
-    with pytest.raises(ExecutionError):
-        connection.connect()
-    connection.close()
-    fake_ray.shutdown.assert_not_called()
-
-
-@pytest.mark.parametrize(
-    "nodes",
-    [
-        [],
-        [{"node_id": "h", "cpus": 1, "worker": False}, {"node_id": "w", "cpus": 1, "worker": True}],
-        [{"node_id": "h", "cpus": 0, "worker": False}, {"node_id": "w", "cpus": 0, "worker": True}],
-    ],
-)
-def test_wrong_topology_rejected(nodes):
-    with pytest.raises(ExecutionError):
-        validate_topology(nodes, 1)
-
-
-def test_app_connects_and_disconnects(fake_ray, tmp_path):
-    async def run():
-        app = create_app(
-            Settings(
-                backend="ray",
-                ray_address="ray://tm-head:10001",
-                data_dir=str(tmp_path),
-            )
-        )
-        async with app.router.lifespan_context(app):
-            fake_ray.init.assert_called_once()
-            fake_ray.shutdown.assert_not_called()
-        fake_ray.shutdown.assert_called_once()
-
-    asyncio.run(run())
-
-
-def test_startup_failure_does_not_serve(fake_ray, tmp_path):
-    fake_ray.init.side_effect = RuntimeError("unavailable")
-
-    async def run():
-        app = create_app(
-            Settings(
-                backend="ray",
-                ray_address="ray://tm-head:10001",
-                data_dir=str(tmp_path),
-            )
-        )
-        with pytest.raises(ExecutionError):
-            async with app.router.lifespan_context(app):
-                pytest.fail("No debe servir HTTP si la conexión inicial falla")
-
-    asyncio.run(run())
+COORDINATORS = ["tm-coordinator-1", "tm-coordinator-2", "tm-coordinator-3"]
 
 
 @pytest.fixture
@@ -142,12 +23,6 @@ def fake_commands(tmp_path):
         "with open(os.environ['COMMAND_LOG'], 'a') as f:\n"
         "    f.write(json.dumps(sys.argv) + '\\n')\n"
         "if os.path.basename(sys.argv[0]) == 'docker' and 'inspect' in sys.argv:\n"
-        "    if sys.argv[-1] in os.environ.get('TEST_MISSING', '').split(','):\n"
-        "        sys.exit(1)\n"
-        "    if any('.Config.Env' in a for a in sys.argv):\n"
-        "        print('PATH=/usr/bin')\n"
-        "        print('TM_INTERNAL_TOKEN=' + os.environ.get('TEST_TOKEN', ''))\n"
-        "        sys.exit(0)\n"
         "    if os.environ.get('TEST_START') and sys.argv[1:3] == ['container', 'inspect']:\n"
         "        calls = [json.loads(line) for line in open(os.environ['COMMAND_LOG'])]\n"
         "        created = [c[c.index('--name')+1] for c in calls if '--name' in c]\n"
@@ -160,18 +35,12 @@ def fake_commands(tmp_path):
         "        print('tournament-management')\n"
         "    elif '{{.Driver}}' in sys.argv:\n"
         "        print('bridge')\n"
-        "    elif any('.Mounts' in a for a in sys.argv):\n"
-        "        print(os.environ.get('TEST_MOUNTED', ''))\n"
         "    elif '{{.State.Running}}' in sys.argv:\n"
         "        print('true')\n"
-        "    elif os.environ.get('TEST_DIFFERENT_IMAGES') and '{{.Image}}' in sys.argv:\n"
-        "        print('coordinator-image' if 'tm-coordinator' in sys.argv else 'app-image')\n"
         "    else:\n"
         "        print('same-image')\n"
-        "if 'exec' in sys.argv and 'timeout' in sys.argv:\n"
-        "    sys.exit(int(os.environ.get('TEST_MEMBERSHIP_EXIT', '0')))\n"
     )
-    for name in ("ray", "tm", "docker"):
+    for name in ("tm", "docker"):
         path = tmp_path / name
         path.write_text(program)
         path.chmod(0o755)
@@ -180,32 +49,22 @@ def fake_commands(tmp_path):
     return env, tmp_path / "calls"
 
 
-@pytest.mark.parametrize(
-    "role,expected",
-    [
-        ("ray-head", "--num-cpus=0"),
-        ("ray-worker", "--num-cpus=1"),
-        ("coordinator", "ray://tm-head:10001"),
-    ],
-)
-def test_entrypoint_roles(fake_commands, role, expected):
+def test_entrypoint_serves_the_coordinator(fake_commands):
     env, calls = fake_commands
     result = subprocess.run(
-        ["bash", str(ROOT / "deploy/docker/entrypoint.sh"), role],
+        ["bash", str(ROOT / "deploy/docker/entrypoint.sh"), "coordinator"],
         env=env, capture_output=True, text=True,
     )
     assert result.returncode == 0, result.stderr
     args = json.loads(calls.read_text().splitlines()[0])
-    assert expected in args
-    if role.startswith("ray-"):
-        assert "--block" in args
-        assert "--num-gpus=0" in args
+    assert args[1:] == ["serve", "--http-host", "0.0.0.0"]
 
 
-def test_unknown_role_fails(fake_commands):
+@pytest.mark.parametrize("role", ["unknown", "worker"])
+def test_unknown_role_fails(fake_commands, role):
     env, calls = fake_commands
     result = subprocess.run(
-        ["bash", str(ROOT / "deploy/docker/entrypoint.sh"), "unknown"], env=env, capture_output=True
+        ["bash", str(ROOT / "deploy/docker/entrypoint.sh"), role], env=env, capture_output=True
     )
     assert result.returncode == 2
     assert not calls.exists()
@@ -221,37 +80,9 @@ def test_stop_refuses_foreign_container(fake_commands):
     assert not any("stop" in args or "rm" in args for args in commands)
 
 
-def test_fail_worker_refuses_non_worker(fake_commands):
+def test_status_checks_the_local_database_and_runs_doctor(fake_commands):
     env, calls = fake_commands
-    result = subprocess.run(
-        ["bash", str(ROOT / "deploy/docker/fail-worker.sh"), "tm-head"],
-        env=env, capture_output=True,
-    )
-    assert result.returncode != 0
-    assert not calls.exists()
-
-
-def test_membership_timeout_is_reported_and_runs_inside_container(fake_commands):
-    env, calls = fake_commands
-    env.update(TEST_OWNED="1", TEST_MEMBERSHIP_EXIT="124")
-    result = subprocess.run(
-        ["bash", str(ROOT / "deploy/docker/cluster-status.sh")],
-        env=env,
-        capture_output=True,
-        text=True,
-    )
-    assert result.returncode == 124
-    assert "124 indica timeout" in result.stderr
-    commands = [json.loads(line)[1:] for line in calls.read_text().splitlines()]
-    membership = next(args for args in commands if "timeout" in args)
-    assert membership[:4] == ["exec", "tm-coordinator", "timeout", "--kill-after=2"]
-    assert any("/tmp/ray/session_latest/logs/ray_client_server.err" in a for a in commands)
-    assert not any("doctor" in args for args in commands)
-
-
-def test_status_uses_ray_configuration_for_doctor(fake_commands):
-    env, calls = fake_commands
-    env.update(TEST_OWNED="1", TEST_DIFFERENT_IMAGES="1")
+    env.update(TEST_OWNED="1")
     result = subprocess.run(
         ["bash", str(ROOT / "deploy/docker/cluster-status.sh")],
         env=env,
@@ -260,21 +91,26 @@ def test_status_uses_ray_configuration_for_doctor(fake_commands):
     )
     assert result.returncode == 0, result.stderr
     commands = [json.loads(line)[1:] for line in calls.read_text().splitlines()]
-    doctor = next(args for args in commands if "doctor" in args)
-    assert doctor[-4:] == ["--backend", "ray", "--http-host", "0.0.0.0"]
+    for name in COORDINATORS:
+        assert ["exec", name, "pg_isready", "-h", "/run/postgresql", "-U", "tm",
+                "-d", "tournament_management"] in commands
+        # El rol y el término de cada uno, por la consulta de estado sin token.
+        assert any(args[:3] == ["exec", name, "python"] and "/internal/raft/status" in args[-1]
+                   for args in commands)
+    assert ["exec", "tm-coordinator-1", "tm", "doctor", "--http-host", "0.0.0.0"] in commands
 
 
 def test_dotenv_read_as_data_and_environment_wins(fake_commands, tmp_path):
     env, _ = fake_commands
     config = tmp_path / "settings.env"
     marker = tmp_path / "executed"
-    config.write_text(f"TM_API_PORT=8765\nTM_BACKEND=fromfile\nIGNORED=$(touch {marker})\n")
-    env.update(TM_ENV_FILE=str(config), TM_BACKEND="fromenvironment")
+    config.write_text(f"TM_API_BASE_PORT=8765\nTM_IMAGE=fromfile\nIGNORED=$(touch {marker})\n")
+    env.update(TM_ENV_FILE=str(config), TM_IMAGE="fromenvironment")
     result = subprocess.run(
         [
             "bash",
             "-c",
-            'source "$1"; printf "%s %s" "$TM_API_PORT" "$TM_BACKEND"',
+            'source "$1"; printf "%s %s" "$TM_API_BASE_PORT" "$TM_IMAGE"',
             "test",
             str(ROOT / "deploy/docker/common.sh"),
         ],
@@ -299,9 +135,9 @@ def test_stop_uses_timeout_and_preserves_volume(fake_commands):
     assert result.returncode == 0, result.stderr
     commands = [json.loads(line)[1:] for line in calls.read_text().splitlines()]
     stops = [args for args in commands if args[0] == "stop"]
+    # tm-coordinator, tm-head y tm-postgres solo pueden quedar de versiones anteriores.
     assert [args[-1] for args in stops] == [
-        "tm-coordinator", "tm-worker-4", "tm-worker-3", "tm-worker-2", "tm-worker-1",
-        "tm-head", "tm-postgres",
+        *COORDINATORS, "tm-coordinator", "tm-head", "tm-postgres",
     ]
     assert all(args[1:3] == ["--timeout", "20"] for args in stops)
     assert not any(args[0] in {"volume", "network"} for args in commands)
@@ -327,56 +163,51 @@ def env_value(args, name):
     return values[0] if values else None
 
 
-def test_start_gives_workers_download_access_without_shared_volume(fake_commands):
+def test_start_runs_three_raft_coordinators_each_with_its_database(fake_commands):
     runs = start_runs(fake_commands)
-    token = env_value(runs["tm-coordinator"], "TM_INTERNAL_TOKEN")
+    assert list(runs) == COORDINATORS
+    members = "c1=http://tm-coordinator-1:8000,c2=http://tm-coordinator-2:8000," \
+        "c3=http://tm-coordinator-3:8000"
+    token = env_value(runs["tm-coordinator-1"], "TM_COORDINATOR_TOKEN")
     assert token and len(token) >= 16
-    workers = [name for name in runs if name.startswith("tm-worker-")]
-    assert workers == ["tm-worker-1", "tm-worker-2", "tm-worker-3", "tm-worker-4"]
-    for worker in workers:
-        assert runs[worker][runs[worker].index("--memory") + 1] == "2g"
-        assert not any("tm-artifacts" in arg for arg in runs[worker])
-        assert not any("source=tm-state" in arg for arg in runs[worker])
-        assert env_value(runs[worker], "TM_DATABASE_URL") is None
-        assert env_value(runs[worker], "TM_ARTIFACT_URL") == "http://tm-coordinator:8000"
-        assert env_value(runs[worker], "TM_INTERNAL_TOKEN") == token
-    assert "source=tm-artifacts,target=/var/lib/tm/artifacts" in runs["tm-coordinator"]
-    assert not any("tm-artifacts" in arg for arg in runs["tm-head"])
-    assert env_value(runs["tm-head"], "TM_INTERNAL_TOKEN") is None
-
-
-def test_start_runs_the_database_inside_the_coordinator(fake_commands):
-    runs = start_runs(fake_commands)
-    assert "tm-postgres" not in runs
-    coordinator = runs["tm-coordinator"]
-    assert coordinator[coordinator.index("--cpus") + 1] == "2"
-    assert coordinator[coordinator.index("--memory") + 1] == "2g"
-    assert "source=tm-postgres-data,target=/var/lib/postgresql/data" in coordinator
-    # La URL de la base la fija la imagen del coordinador: no viaja en el arranque.
-    assert env_value(coordinator, "TM_DATABASE_URL") is None
-    for name in runs.keys() - {"tm-coordinator"}:
-        assert not any("tm-postgres-data" in arg for arg in runs[name])
+    for i, name in enumerate(COORDINATORS, start=1):
+        coordinator = runs[name]
+        assert coordinator[coordinator.index("--cpus") + 1] == "2"
+        assert coordinator[coordinator.index("--memory") + 1] == "2g"
+        assert f"source=tm-postgres-data-{i},target=/var/lib/postgresql/data" in coordinator
+        # Los bots viven en la base replicada: no hay volumen de artefactos.
+        assert not any("tm-artifacts" in arg for arg in coordinator)
+        assert f"source=tm-state-{i},target=/var/lib/tm" in coordinator
+        # La URL de la base la fija la imagen del coordinador: no viaja en el arranque.
+        assert env_value(coordinator, "TM_DATABASE_URL") is None
+        assert env_value(coordinator, "TM_NODE_ID") == f"c{i}"
+        assert env_value(coordinator, "TM_RAFT_MEMBERS") == members
+        assert env_value(coordinator, "TM_COORDINATOR_TOKEN") == token
+        # Cada coordinador publica su puerto, del 8001 al 8003.
+        assert coordinator[coordinator.index("--publish") + 1] == f"127.0.0.1:{8000 + i}:8000"
     commands = [json.loads(line)[1:] for line in fake_commands[1].read_text().splitlines()]
     images = [args[-1] for args in commands if args[:2] == ["image", "inspect"]]
-    assert images[:2] == [
-        "tournament-management:step-1.5", "tournament-management:step-1.5-coordinator"
-    ]
+    assert images == ["tournament-management:step-1.5-coordinator"]
+    # Los volúmenes del coordinador único de antes no se tocan.
+    volumes = [args[-1] for args in commands if args[:2] == ["volume", "create"]]
+    assert not {"tm-state", "tm-postgres-data", "tm-artifacts"} & set(volumes)
 
 
-def test_start_refuses_while_the_old_database_container_exists(fake_commands):
+@pytest.mark.parametrize("leftover", ["tm-postgres", "tm-head", "tm-coordinator"])
+def test_start_refuses_while_old_containers_exist(fake_commands, leftover):
     env, calls = fake_commands
-    env.update(TEST_OWNED="1", TEST_START="1", TEST_PRESENT="tm-postgres")
+    env.update(TEST_OWNED="1", TEST_START="1", TEST_PRESENT=leftover)
     result = subprocess.run(
         ["bash", str(ROOT / "deploy/docker/start-cluster.sh")],
         env=env, capture_output=True, text=True, timeout=20,
     )
     assert result.returncode != 0
-    assert "tm-postgres" in result.stderr
+    assert leftover in result.stderr
     commands = [json.loads(line)[1:] for line in calls.read_text().splitlines()]
     assert not any(args[0] in {"run", "volume", "network"} for args in commands)
 
 
-def test_build_creates_worker_and_coordinator_images(fake_commands):
+def test_build_creates_the_coordinator_image(fake_commands):
     env, calls = fake_commands
     result = subprocess.run(
         ["bash", str(ROOT / "deploy/docker/build-image.sh")],
@@ -388,10 +219,7 @@ def test_build_creates_worker_and_coordinator_images(fake_commands):
         (args[args.index("--target") + 1], args[args.index("--tag") + 1])
         for args in builds
         if args[0] == "build"
-    ] == [
-        ("worker", "tournament-management:step-1.5"),
-        ("coordinator", "tournament-management:step-1.5-coordinator"),
-    ]
+    ] == [("coordinator", "tournament-management:step-1.5-coordinator")]
 
 
 def test_only_the_coordinator_image_installs_postgresql():
@@ -406,111 +234,15 @@ def test_only_the_coordinator_image_installs_postgresql():
     assert "postgresql" not in stages["worker"].lower()
 
 
-def test_worker_count_and_memory_are_configured_in_one_place(fake_commands):
-    runs = start_runs(fake_commands, TM_WORKERS="2", TM_WORKER_MEMORY="1536m")
-    workers = [name for name in runs if name.startswith("tm-worker-")]
-    assert workers == ["tm-worker-1", "tm-worker-2"]
-    assert all(runs[w][runs[w].index("--memory") + 1] == "1536m" for w in workers)
-    assert runs["tm-head"][runs["tm-head"].index("--memory") + 1] == "2g"
-
-
-@pytest.mark.parametrize("value", ["0", "dos", "-1"])
-def test_invalid_worker_count_is_rejected(fake_commands, value):
-    env, calls = fake_commands
-    env.update(TEST_OWNED="1", TM_WORKERS=value)
-    result = subprocess.run(
-        ["bash", str(ROOT / "deploy/docker/start-cluster.sh")],
-        env=env, capture_output=True, text=True,
-    )
-    assert result.returncode != 0
-    assert "TM_WORKERS" in result.stderr
-    assert not calls.exists()
-
-
-def test_start_generates_a_new_token_unless_exported(fake_commands, tmp_path):
-    first = env_value(start_runs(fake_commands)["tm-coordinator"], "TM_INTERNAL_TOKEN")
+@pytest.mark.parametrize("key", ["TM_INTERNAL_TOKEN", "TM_COORDINATOR_TOKEN"])
+def test_start_generates_new_tokens_unless_exported(fake_commands, tmp_path, key):
+    first = env_value(start_runs(fake_commands)["tm-coordinator-1"], key)
     (tmp_path / "calls").unlink()
-    second = env_value(start_runs(fake_commands)["tm-coordinator"], "TM_INTERNAL_TOKEN")
+    second = env_value(start_runs(fake_commands)["tm-coordinator-1"], key)
     assert first != second
     (tmp_path / "calls").unlink()
-    fixed = start_runs(fake_commands, TM_INTERNAL_TOKEN="a" * 32)["tm-worker-1"]
-    assert env_value(fixed, "TM_INTERNAL_TOKEN") == "a" * 32
-
-
-def add_worker(fake_commands, name, **extra):
-    env, calls = fake_commands
-    env.update(TEST_OWNED="1", TEST_MISSING="tm-worker-3", **extra)
-    result = subprocess.run(
-        ["bash", str(ROOT / "deploy/docker/add-worker.sh"), name],
-        env=env, capture_output=True, text=True, timeout=20,
-    )
-    commands = (
-        [json.loads(line)[1:] for line in calls.read_text().splitlines()] if calls.exists() else []
-    )
-    return result, [args for args in commands if args[0] == "run"]
-
-
-def test_add_worker_reuses_image_and_token_without_volume(fake_commands):
-    result, runs = add_worker(fake_commands, "tm-worker-3", TEST_TOKEN="b" * 32)
-    assert result.returncode == 0, result.stderr
-    (run,) = runs
-    assert run[run.index("--name") + 1] == "tm-worker-3"
-    assert run[-2:] == ["same-image", "ray-worker"]
-    assert env_value(run, "TM_ARTIFACT_URL") == "http://tm-coordinator:8000"
-    assert env_value(run, "TM_INTERNAL_TOKEN") == "b" * 32
-    assert env_value(run, "TM_DATABASE_URL") is None
-    assert not any("tm-artifacts" in arg for arg in run)
-    # La imagen sale del head: la del coordinador lleva PostgreSQL.
-    commands = [json.loads(line)[1:] for line in fake_commands[1].read_text().splitlines()]
-    assert ["container", "inspect", "--format", "{{.Image}}", "tm-head"] in commands
-
-
-@pytest.mark.parametrize(
-    "name,extra",
-    [
-        ("tm-head", {"TEST_TOKEN": "b" * 32}),          # nombre no válido
-        ("tm-worker-1", {"TEST_TOKEN": "b" * 32}),      # ya existe
-        ("tm-worker-3", {"TEST_TOKEN": ""}),            # coordinador sin token
-    ],
-)
-def test_add_worker_refuses_without_running(fake_commands, name, extra):
-    result, runs = add_worker(fake_commands, name, **extra)
-    assert result.returncode != 0
-    assert runs == []
-
-
-@pytest.mark.parametrize("mounted", ["", "yes"])
-def test_artifact_probe_requires_download_without_shared_volume(fake_commands, mounted):
-    env, calls = fake_commands
-    env.update(TEST_OWNED="1", TEST_MOUNTED=mounted)
-    result = subprocess.run(
-        ["bash", str(ROOT / "deploy/docker/probe-artifact.sh"), "a" * 64],
-        env=env,
-        capture_output=True,
-        text=True,
-    )
-    commands = [json.loads(line)[1:] for line in calls.read_text().splitlines()]
-    checks = [args for args in commands if "verify-artifact" in args]
-    if not mounted:
-        assert result.returncode == 0, result.stderr
-        assert [args[1] for args in checks] == [f"tm-worker-{i}" for i in range(1, 5)]
-    else:
-        assert result.returncode != 0
-        assert not checks
-
-
-def test_coordinator_entrypoint_honors_execution_backend(fake_commands):
-    env, calls = fake_commands
-    env["TM_BACKEND"] = "local"
-    result = subprocess.run(
-        ["bash", str(ROOT / "deploy/docker/entrypoint.sh"), "coordinator"],
-        env=env,
-        capture_output=True,
-        text=True,
-    )
-    assert result.returncode == 0, result.stderr
-    command = json.loads(calls.read_text().splitlines()[0])
-    assert command[command.index("--backend") + 1] == "local"
+    fixed = start_runs(fake_commands, **{key: "a" * 32})["tm-coordinator-2"]
+    assert env_value(fixed, key) == "a" * 32
 
 
 @pytest.fixture
@@ -589,6 +321,8 @@ def test_local_database_starts_before_the_server_and_stops_after_it(local_databa
     assert initdb[initdb.index("-A") + 1] == "trust"
     postgres = next(call for call in calls if call[0] == "postgres")
     assert "listen_addresses=" in postgres  # sin puerto: solo el socket
+    # Raft confía en que lo confirmado está en disco.
+    assert {"fsync=on", "synchronous_commit=on"} <= set(postgres)
     assert any(call[0] == "createdb" for call in calls)
     order = [call[:2] for call in calls if call[0] == "tm"]
     assert order == [["tm", "migrate"], ["tm", "serve"]]

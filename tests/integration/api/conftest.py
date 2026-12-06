@@ -18,6 +18,10 @@ from .client import ApiClient
 @pytest.fixture
 def api_factory(database, tmp_path, monkeypatch):
     running = []
+    # Un servidor en el proceso de pytest nunca puede terminar el proceso:
+    # se anota y la prueba decide.
+    exits = []
+    monkeypatch.setattr("tournament_management.runtime.stop_process", lambda: exits.append(1))
 
     def start(*, runner=None, **settings):
         if runner is not None:

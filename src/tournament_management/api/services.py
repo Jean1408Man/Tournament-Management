@@ -58,5 +58,9 @@ class ApiServices:
         identifier = self.tournaments.create(spec, idempotency_key=idempotency_key)
         # La cola se toca únicamente después del commit. Repetir una creación
         # confirma el mismo recurso; un torneo terminal no vuelve a ejecutarse.
-        self.coordinator.enqueue(identifier)
+        # El bucle cambia con el liderazgo: si ya no está, lo pondrá en cola la
+        # recuperación del líder siguiente.
+        coordinator = self.coordinator
+        if coordinator is not None:
+            coordinator.enqueue(identifier)
         return identifier

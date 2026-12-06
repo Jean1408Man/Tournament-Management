@@ -11,7 +11,7 @@ from tournament_management.api.errors import ApiError
 from tournament_management.execution.backend import ExecutionError
 
 
-# Identidad y capacidad propias, sin exponer referencias de Ray. Comentario y no
+# Identidad y capacidad propias, sin detalles del backend. Comentario y no
 # docstring: Pydantic publicaría el docstring en el OpenAPI congelado.
 class WorkerResponse(BaseModel):
     schema_version: Literal[1]
@@ -31,7 +31,7 @@ def workers(runtime: Services) -> list[dict]:
     try:
         return [asdict(worker) for worker in runtime.backend.workers()]
     except ExecutionError as exc:
-        # Sin el middleware (p. ej. head de Ray caído) no hay membresía que mostrar.
+        # Si el backend no puede dar su membresía, no hay nada que mostrar.
         raise ApiError(
             503, "execution_unavailable", "La membresía de workers no está disponible"
         ) from exc

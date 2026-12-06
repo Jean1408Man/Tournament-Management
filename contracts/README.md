@@ -135,3 +135,11 @@ esta recuperación presupone que la instancia anterior ya se detuvo.
 La cancelación se confirma antes de solicitar parar el intento. Si esa solicitud
 falla se registra el error, pero la operación HTTP conserva el estado cancelado.
 La petición de parada no garantiza que el proceso ya terminó al responder 200.
+
+## Versión 1.2.0 (Fase 2)
+
+Los añadidos están en `doc/api-contract.md`, en la sección "Versión 1.2.0":
+`Retry-After` en todo 503, 503 sin líder, `stream.error` con `leader_changed`,
+`attempt.lost` con `leader_changed` y `/ready` por nodo con la clave
+`consensus`. `openapi-v1.json` ya es el 1.2.0: documenta `Retry-After` en los
+503 de `/api/v1`.
