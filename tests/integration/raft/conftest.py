@@ -232,7 +232,13 @@ class RaftCluster:
         return leaders[0] if len(leaders) == 1 else None
 
     def wait_leader(self, among=NAMES, seconds: float = 20) -> str:
-        return self.wait_for(lambda: self.leader(among), seconds, f"Sin líder entre {among}")
+        """Líder con su bucle del coordinador ya en marcha (/ready 200). Elegido pero
+        sin bucle, crear un torneo da 503 execution_unavailable."""
+        def ready_leader():
+            name = self.leader(among)
+            return name if name and self.request(name, "GET", "/ready")[0] == 200 else None
+
+        return self.wait_for(ready_leader, seconds, f"Sin líder listo entre {among}")
 
     def applied(self, name: str) -> int:
         return self.query(name, "SELECT last_applied FROM raft_applied")[0][0]
