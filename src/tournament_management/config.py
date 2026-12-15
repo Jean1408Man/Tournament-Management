@@ -32,9 +32,23 @@ class Settings:
     max_running_attempts: int = 64
     max_active_tournaments: int = 16
     artifact_url: str = ""
-    internal_token: str = ""
+    # Token de workers: espera de trabajo, entrega de resultados y descarga de bots.
+    # En un coordinador vacío desactiva esas rutas; no es el token de coordinadores.
+    worker_token: str = ""
     artifact_download_timeout_ms: int = 10000
     worker_delay_ms: int = 0
+    # Quién juega las partidas: "workers" (producción) o "local" (el líder las juega
+    # en su proceso, una a una; solo para pruebas y desarrollo).
+    execution_backend: str = "workers"
+    # Membresía de workers, en el líder: sin señal => sospechoso => perdido.
+    worker_suspect_ms: int = 3000
+    worker_lost_ms: int = 10000
+    # Espera máxima del líder a contestar una espera de trabajo.
+    worker_poll_wait_ms: int = 1000
+    # Rol worker: nombre, huecos y direcciones de los coordinadores (url,url,...).
+    worker_name: str = ""
+    worker_slots: int = 1
+    coordinators: str = ""
     # Raft siempre: sin lista de miembros, el coordinador es un grupo de uno.
     node_id: str = "c1"
     raft_members: str = ""
@@ -49,8 +63,10 @@ class Settings:
     forward_timeout_ms: int = 20000
 
     def __post_init__(self) -> None:
-        if self.role != "coordinator":
-            raise ValueError("TM_ROLE debe ser coordinator")
+        if self.role not in {"coordinator", "worker"}:
+            raise ValueError("TM_ROLE debe ser coordinator o worker")
+        if self.execution_backend not in {"workers", "local"}:
+            raise ValueError("TM_EXECUTION_BACKEND debe ser workers o local")
         if self.log_level not in {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}:
             raise ValueError("TM_LOG_LEVEL inválido")
         for name in ("http_host", "data_dir"):
@@ -80,6 +96,10 @@ class Settings:
             "raft_rpc_timeout_ms",
             "propose_timeout_ms",
             "forward_timeout_ms",
+            "worker_suspect_ms",
+            "worker_lost_ms",
+            "worker_poll_wait_ms",
+            "worker_slots",
         ):
             if getattr(self, name) <= 0:
                 raise ValueError(f"TM_{name.upper()} debe ser positivo")
@@ -90,6 +110,18 @@ class Settings:
                 "TM_FORWARD_TIMEOUT_MS debe superar TM_PROPOSE_TIMEOUT_MS y el keepalive "
                 f"de los flujos ({SSE_KEEPALIVE_MS} ms)"
             )
+        if not self.worker_suspect_ms < self.worker_lost_ms:
+            raise ValueError("Se requiere TM_WORKER_SUSPECT_MS < TM_WORKER_LOST_MS")
+        if self.worker_poll_wait_ms >= self.worker_suspect_ms:
+            raise ValueError("TM_WORKER_POLL_WAIT_MS debe ser menor que TM_WORKER_SUSPECT_MS")
+        if self.worker_token and len(self.worker_token) < 16:
+            raise ValueError("TM_WORKER_TOKEN debe tener al menos 16 caracteres")
+        if self.role == "worker":
+            if not self.worker_token:
+                raise ValueError("TM_WORKER_TOKEN es obligatorio en un worker")
+            if not self.coordinator_urls:
+                raise ValueError("TM_COORDINATORS debe listar http://host:puerto,... en un worker")
+            return
         if not self.node_id.strip():
             raise ValueError("TM_NODE_ID no puede estar vacío")
         if self.raft_members:
@@ -140,6 +172,16 @@ class Settings:
                     raise ValueError(f"TM_{name.upper()} debe ser un entero") from exc
             resolved[name] = value
         return cls(**resolved)
+
+    @property
+    def coordinator_urls(self) -> tuple[str, ...]:
+        """TM_COORDINATORS: direcciones http(s)://host:puerto de los coordinadores."""
+        urls = tuple(
+            part.strip().rstrip("/") for part in self.coordinators.split(",") if part.strip()
+        )
+        if any(not url.startswith(("http://", "https://")) for url in urls):
+            raise ValueError("TM_COORDINATORS debe ser http://host:puerto,... ")
+        return urls
 
     @property
     def members(self) -> dict[str, str]:

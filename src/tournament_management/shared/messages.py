@@ -55,6 +55,9 @@ class Message:
     def to_json(self) -> str:
         return json.dumps(asdict(self), sort_keys=True, allow_nan=False)
 
+    def to_dict(self) -> dict:
+        return json.loads(self.to_json())
+
     @classmethod
     def from_dict(cls, data: dict) -> Self:
         fields = _fields(cls)
