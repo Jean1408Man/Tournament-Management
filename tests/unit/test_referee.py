@@ -176,3 +176,20 @@ def test_frozen_referee_is_not_blamed_on_the_bot():
     referee.wait(timeout=30)
     print(f"\nárbitro congelado 3 s: {outcome['kind']} — {outcome['reason']}")
     assert outcome["kind"] != "bot_failure", outcome["reason"]
+
+
+def test_a_bot_does_not_inherit_the_worker_environment(tmp_path, monkeypatch):
+    # El token de workers está en el entorno del agente: un bot no puede leerlo.
+    monkeypatch.setenv("TM_WORKER_TOKEN", "secreto-del-worker-0123")
+    script = tmp_path / "env_bot.py"
+    script.write_text("import os, sys\nsys.stdout.write(repr(sorted(os.environ)) + '\\n')\n")
+    pipes = BotPipes(memory_limit=256 * 1024 * 1024, output_limit=65536)
+    try:
+        pipes.start((sys.executable, "-B", str(script)), 0)
+        process = pipes.processes[0]
+        output = process.stdout.read().decode() if process.wait(timeout=10) is not None else ""
+    finally:
+        pipes.close()
+    assert output.startswith("[")  # el bot sí se ejecutó
+    assert "TM_" not in output
+    assert "secreto" not in output
