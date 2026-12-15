@@ -137,6 +137,7 @@
              border-top-color: var(--accent); animation: spin .8s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
   @media (max-width: 600px) { header, .kpis, main { padding-left: 12px; padding-right: 12px; } }
+  .startopts { display: inline-flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 </style>
 </head>
 <body>
@@ -156,6 +157,10 @@
   <div class="kpi"><span>Reintentos (torneos listados)</span><b id="k-retries">–</b></div>
 </div>
 <main>
+  <section class="w12">
+    <h2>Coordinadores <small>grupo Raft · elige uno para ver su log</small></h2>
+    <div class="body"><div class="tiles" id="coordinators"></div></div>
+  </section>
   <section class="w5 tall">
     <h2>Workers <small>elige uno para ver su log</small></h2>
     <div class="body"><div class="tiles" id="workers"></div></div>
@@ -200,6 +205,7 @@ const withToken = (p) => p + (p.includes("?") ? "&" : "?") + "token=" + encodeUR
 let meta = null, metaKey = "", busy = false, activeTab = null;
 let selectedTournament = null, eventsSource = null, logsSource = null, runSource = null;
 const tournamentForm = { format: "round_robin", size: 4, bots: ["optimal", "random_bot"], piles: "5,5,5" };
+const startOptions = { coordinators: 3, workers: 3 };
 let startDelay = 0;  // segundos de espera del worker antes de cada partida (TM_WORKER_DELAY_MS)
 
 async function getJSON(path) {
@@ -220,7 +226,7 @@ function el(tag, text, cls, attrs) {
 const tone = { available: "s-ok", running: "s-info", completed: "s-ok", suspected: "s-warn",
   created: "s-muted", queued: "s-muted", lost: "s-bad", blocked: "s-bad", cancelled: "s-warn",
   "caído": "s-bad" };
-const badge = (text) => el("span", text, "badge " + (tone[text] || "s-muted"));
+const badge = (text, label) => el("span", label || text, "badge " + (tone[text] || "s-muted"));
 
 function showError(target, error) {
   $(target).replaceChildren(el("div", "No disponible: " + error.message, "error"));
@@ -230,12 +236,29 @@ function showOffline() {
   for (const id of ["k-workers", "k-busy", "k-active", "k-running", "k-retries"]) {
     $(id).textContent = "–";
   }
-  for (const id of ["workers", "tournaments", "attempts"]) {
+  for (const id of ["coordinators", "workers", "tournaments", "attempts"]) {
     $(id).replaceChildren(el("div", "El clúster está apagado o arrancando.", "empty"));
   }
   $("attempts-note").textContent = "";
   $("dot").classList.add("off");
   $("status").textContent = "clúster no disponible · " + new Date().toLocaleTimeString();
+}
+
+// --- Coordinadores (rol de Raft; el panel los lee de /internal/raft/status) ---
+function refreshCoordinators() {
+  const box = $("coordinators");
+  box.replaceChildren();
+  for (const c of (meta && meta.coordinators) || []) {
+    const role = !c.up ? "caído" : c.role === "leader" ? "líder" : c.role === "follower" ? "seguidor"
+      : c.role === "candidate" ? "candidato" : "sin respuesta";
+    const tile = el("div", null, "tile" + (!c.up ? " down" : "") + ($("log-source").value === c.name ? " selected" : ""));
+    const name = el("div", null, "name");
+    name.append(el("span", c.name, "mono"), badge(c.role === "leader" ? "available" : !c.up ? "lost" : "suspected", role));
+    tile.append(name, el("small", c.up && c.term != null ? `término ${c.term} · commit ${c.commit_index}` : "sin datos"));
+    tile.onclick = () => chooseLog(c.name);
+    box.append(tile);
+  }
+  if (!box.children.length) box.append(el("div", "Ningún coordinador.", "empty"));
 }
 
 // --- Workers ---
@@ -393,15 +416,28 @@ $("log-level").onchange = () => {
 
 // --- Órdenes ---
 function argInput(c) {
-  if (c.arg === "delay") {
+  if (c.arg === "start") {
+    const box = el("span", null, "startopts");
     const delay = el("input", null, "mono", { type: "number", min: 0, max: 60, step: 1,
       value: startDelay, title: "Espera (s) de cada worker antes de cada partida" });
     delay.oninput = () => { startDelay = Number(delay.value); };
-    return delay;
+    const count = el("select", null, null, { title: "Coordinadores del grupo Raft" });
+    [3, 5].forEach((n) => count.append(new Option(`${n} coordinadores`, n)));
+    count.value = startOptions.coordinators;
+    count.onchange = () => { startOptions.coordinators = Number(count.value); };
+    const workers = el("input", null, "mono", { type: "number", min: 0, max: 16, step: 1,
+      value: startOptions.workers, title: "Workers que se arrancan" });
+    workers.oninput = () => { startOptions.workers = Number(workers.value); };
+    box.append(el("span", "espera (s)", "muted"), delay, count, el("span", "workers", "muted"), workers);
+    return box;
   }
   const select = el("select");
-  const workers = meta.workers || [];
-  if (c.arg === "worker-next") {
+  const workers = meta.workers || [], nodes = meta.coordinators || [];
+  if (c.arg === "coordinator-up") {
+    nodes.filter((n) => n.up).forEach((n) => select.append(new Option(n.name, n.name)));
+  } else if (c.arg === "coordinator-down") {
+    nodes.filter((n) => !n.up).forEach((n) => select.append(new Option(n.name, n.name)));
+  } else if (c.arg === "worker-next") {
     if (meta.next_worker) select.append(new Option(meta.next_worker, meta.next_worker));
   } else if (c.arg === "worker-up") {
     workers.filter((w) => w.up).forEach((w) => select.append(new Option(w.name, w.name)));
@@ -419,19 +455,18 @@ function commandCard(c) {
   const card = el("div", null, "cmd");
   card.append(el("h3", c.label), el("p", c.desc));
   const act = el("div", null, "act"), input = argInput(c);
-  const danger = /stop|fail/.test(c.id);
+  const danger = /stop|fail|kill|remove/.test(c.id);
   const button = el("button", "Ejecutar", danger ? "danger" : "primary");
   button.dataset.run = "1";
-  if (c.arg === "delay") act.append(el("span", "espera (s)", "muted"));
   if (input) {
     act.append(input);
     if (input.tagName === "SELECT" && !input.options.length) {
       button.disabled = true;
       button.dataset.empty = "1";
-      act.append(el("span", c.arg === "worker-down" ? "ninguno caído" : "ninguno", "muted"));
+      act.append(el("span", /down$/.test(c.arg) ? "ninguno caído" : "ninguno", "muted"));
     }
   }
-  button.onclick = () => runCommand(c, c.arg === "delay" ? startDelay : input ? input.value : null);
+  button.onclick = () => runCommand(c, c.arg === "start" ? { delay: startDelay, ...startOptions } : input ? input.value : null);
   act.append(button);
   card.append(act);
   return card;
@@ -502,7 +537,7 @@ function setBusy(value) {
 
 async function runCommand(command, arg) {
   const what = typeof arg === "string" && arg ? ` ${arg}` : "";
-  if (/stop|fail/.test(command.id) && !confirm(`¿Ejecutar "${command.label}${what}"?`)) return;
+  if (/stop|fail|kill|remove/.test(command.id) && !confirm(`¿Ejecutar "${command.label}${what}"?`)) return;
   const response = await fetch("/api/run", {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-TM-UI-Token": token },
@@ -557,10 +592,11 @@ async function loadMeta(first) {
     const current = $("log-source").value;
     $("log-source").replaceChildren(...meta.logs.map((s) => new Option(s, s)));
     if (meta.logs.includes(current)) $("log-source").value = current;
-    const key = JSON.stringify([meta.workers, meta.next_worker, meta.results, meta.commands.length]);
+    const key = JSON.stringify([meta.workers, meta.next_worker, meta.results, meta.commands.length,
+      (meta.coordinators || []).map((n) => [n.name, n.up])]);
     if (key !== metaKey) { metaKey = key; renderCommands(); }
     if (first) {
-      chooseLog(meta.logs.includes("coordinator") ? "coordinator" : meta.logs[0]);
+      chooseLog(meta.logs.includes("coordinator-1") ? "coordinator-1" : meta.logs[0]);
       const run = await getJSON("/api/run");
       if (run.id) followRun(run);
     }
@@ -572,6 +608,7 @@ async function loadMeta(first) {
 
 async function tick() {
   if (meta?.warning) { showOffline(); return; }
+  refreshCoordinators();
   await Promise.all([refreshWorkers(), refreshTournaments(), refreshAttempts()]);
   const ok = !document.querySelector(".error");
   $("dot").classList.toggle("off", !ok);
