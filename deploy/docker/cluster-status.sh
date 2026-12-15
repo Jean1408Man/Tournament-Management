@@ -25,5 +25,10 @@ for ((i = 1; i <= ${#TM_CONTAINERS[@]}; i++)); do
   addresses+="${addresses:+,}$address"
   printf '  %s %s: %s\n' "$name" "$address" "$(raft_status "$name")"
 done
-printf 'Infraestructura comprobada. Cualquier dirección atiende la API y reenvía al líder; las partidas se juegan en el líder.\n'
+printf 'Workers:\n'
+docker exec tm-coordinator-1 python -c 'import json, urllib.request
+for w in json.load(urllib.request.urlopen("http://127.0.0.1:8000/api/v1/workers", timeout=4)):
+    print("  {worker_id}: {status} capacidad={capacity} en_curso={running_attempts}".format(**w))' ||
+  printf '  (sin respuesta: aún no hay líder con su planificador en marcha)\n'
+printf 'Infraestructura comprobada. Cualquier dirección atiende la API y reenvía al líder; las partidas las juegan los workers.\n'
 printf 'Para los clientes (lib.sh, load.py): export TM_API=%s\n' "$addresses"
