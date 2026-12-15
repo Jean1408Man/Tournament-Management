@@ -31,6 +31,8 @@ def api_factory(database, tmp_path, monkeypatch):
             + urlencode(conninfo_to_dict(database), quote_via=quote),
             "data_dir": str(tmp_path / "state"),
             "retry_delay_ms": 0,
+            # Estas pruebas miran la API, no a los workers: el líder juega las partidas.
+            "execution_backend": "local",
             **settings,
         }
         app = create_app(Settings(**configuration))

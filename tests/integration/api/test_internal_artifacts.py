@@ -9,7 +9,7 @@ import pytest
 
 from .client import ROOT
 
-TOKEN = "token-de-prueba"
+TOKEN = "token-de-prueba-ok"
 
 
 def download(api, digest, token=TOKEN):
@@ -25,7 +25,7 @@ def download(api, digest, token=TOKEN):
 
 @pytest.fixture
 def registered(api_factory):
-    api = api_factory(internal_token=TOKEN)
+    api = api_factory(worker_token=TOKEN)
     source = (ROOT / "bots" / "random_bot.py").read_bytes()
     assert api.register("a", source)[0] == 201
     return api, source, hashlib.sha256(source).hexdigest()

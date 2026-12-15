@@ -23,7 +23,9 @@ def test_failed_startup_closes_backend_without_starting_execution(tmp_path, monk
 
     monkeypatch.setattr(LocalExecution, "close", close)
     monkeypatch.setattr(StartupRecovery, "recover", fail)
-    settings = Settings(database_url="postgresql://unused/test", data_dir=str(tmp_path))
+    settings = Settings(
+        database_url="postgresql://unused/test", data_dir=str(tmp_path), execution_backend="local"
+    )
     with pytest.raises(OSError, match="injected startup recovery failure"):
         # Un grupo de uno ya elegido: recupera al arrancar.
         raft = SimpleNamespace(
