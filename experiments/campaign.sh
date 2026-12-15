@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Campaña mínima: cada escenario con repeticiones y tm verify en
 # cada ejecución. Escenarios clave (carga): 5; resto: 3. Hasta la etapa 3 de la
-# Fase 2 solo quedan los escenarios que no matan workers.
+# Fase 2, los de workers (workers.sh) solo corren en Docker.
 # Uso: bash experiments/campaign.sh [docker|local]
 #   TM_CAMPAIGN_KEY_REPS / TM_CAMPAIGN_REPS cambian las repeticiones (local: 1 y 1).
 # Arranca el clúster (deploy/docker/start-cluster.sh o deploy/local/local-cluster.sh), lo
@@ -50,6 +50,11 @@ run "$key" bash experiments/scenarios/load.sh carga-lenta "${SLOW[@]}"
 run "$key" bash experiments/scenarios/load.sh carga-nim "${NIM[@]}"
 run "$rest" bash "$S/faulty-bot.sh"
 run "$rest" bash "$S/coordinator-restart.sh"
+if [[ $mode == docker ]]; then
+  for case in loss pause partition drain leader-and-worker; do
+    run "$rest" bash "$S/workers.sh" "$case"
+  done
+fi
 cluster TM_MAX_ACTIVE_TOURNAMENTS=3
 run "$key" bash experiments/scenarios/load.sh saturacion --mix elimination:4x6 --bot slow --piles "[5,5,5]"
 if [[ $mode == docker ]]; then MSYS_NO_PATHCONV=1 bash deploy/docker/stop-cluster.sh >/dev/null 2>&1

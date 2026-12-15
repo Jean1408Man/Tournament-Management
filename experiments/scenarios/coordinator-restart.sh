@@ -11,7 +11,7 @@ source "$(dirname -- "${BASH_SOURCE[0]}")/../tools/lib.sh"
 scenario_start coordinator-restart
 down="${TM_DOWN_SECONDS:-10}"
 # Con compañeros, otro coordinador retoma; con uno solo, el mismo al reiniciar.
-detail=$([[ $MODE == docker ]] && echo leader_changed || echo coordinator_restart)
+if ((NODES > 1)); then detail=leader_changed; else detail=coordinator_restart; fi
 for id in slow-1 slow-2 slow-3 slow-4; do register "$id" bots/slow.py; done
 tournament="scn-coordinator-restart-$STAMP"
 create "$tournament" round_robin slow-1 slow-2 slow-3 slow-4

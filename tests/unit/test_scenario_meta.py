@@ -11,7 +11,7 @@ spec.loader.exec_module(meta)
 
 def test_settings_keep_tm_values_and_mask_secrets():
     lines = [
-        "TM_INTERNAL_TOKEN=abc",
+        "TM_WORKER_TOKEN=abc",
         "TM_POSTGRES_PASSWORD=pw",
         "TM_DATABASE_URL=postgresql://tm:pw@tm-postgres/db",
         "TM_MAX_RUNNING_ATTEMPTS=64",
@@ -19,7 +19,7 @@ def test_settings_keep_tm_values_and_mask_secrets():
     ]
     assert meta.settings(lines) == {
         "TM_DATABASE_URL": "***",
-        "TM_INTERNAL_TOKEN": "***",
+        "TM_WORKER_TOKEN": "***",
         "TM_MAX_RUNNING_ATTEMPTS": "64",
         "TM_POSTGRES_PASSWORD": "***",
     }

@@ -20,6 +20,12 @@ Los de la Fase 1 que mataban o aislaban workers de Ray se retiraron con Ray
   desconectados de la red, y medida del techo (entradas confirmadas por segundo
   y latencia de una creación). Guarda los registros de los tres y comprueba un
   líder por término, el mismo término para cada índice y las tres bases iguales.
+- **`workers.sh CASO` — fallos de workers (solo Docker).** Con un worker jugando:
+  `loss` (docker kill), `pause` (congelado), `partition` (sin red), `drain`
+  (SIGTERM: retirada ordenada, sin reintento) y `leader-and-worker` (líder y worker
+  a la vez). Se espera: partida repetida con generación mayor sin derrota
+  (`worker_lost` o `leader_changed`), un resultado aceptado por partida, el worker
+  vuelve disponible con otra encarnación, y `tm verify` en verde.
 - **`faulty-bot.sh` — bots defectuosos.** Seis casos seleccionados de
   `bots/faulty/` contra el óptimo; no incluye `memory_hog`. Se espera: el defectuoso pierde en un único
   intento (`bot_failure`) y los workers siguen sanos.
