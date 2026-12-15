@@ -12,6 +12,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 COORDINATORS = ["tm-coordinator-1", "tm-coordinator-2", "tm-coordinator-3"]
+WORKERS = ["tm-worker-1", "tm-worker-2", "tm-worker-3"]
 
 
 @pytest.fixture
@@ -22,6 +23,13 @@ def fake_commands(tmp_path):
         "import json, os, sys\n"
         "with open(os.environ['COMMAND_LOG'], 'a') as f:\n"
         "    f.write(json.dumps(sys.argv) + '\\n')\n"
+        "docker = os.path.basename(sys.argv[0]) == 'docker'\n"
+        "if docker and sys.argv[1:2] == ['info'] and '--format' in sys.argv:\n"
+        "    print(os.environ.get('TEST_NCPU', ''))\n"
+        "    sys.exit(0)\n"
+        "if docker and any('Config.Env' in a for a in sys.argv):\n"
+        "    print('TM_WORKER_TOKEN=' + 'k' * 32)\n"
+        "    sys.exit(0)\n"
         "if os.path.basename(sys.argv[0]) == 'docker' and 'inspect' in sys.argv:\n"
         "    if os.environ.get('TEST_START') and sys.argv[1:3] == ['container', 'inspect']:\n"
         "        calls = [json.loads(line) for line in open(os.environ['COMMAND_LOG'])]\n"
@@ -45,7 +53,11 @@ def fake_commands(tmp_path):
         path.write_text(program)
         path.chmod(0o755)
     env = {key: value for key, value in os.environ.items() if not key.startswith("TM_")}
-    env.update(PATH=str(tmp_path) + ":" + env["PATH"], COMMAND_LOG=str(tmp_path / "calls"))
+    # Sin el .env de quien ejecuta la prueba: el resultado no puede depender de él.
+    env.update(
+        PATH=str(tmp_path) + ":" + env["PATH"], COMMAND_LOG=str(tmp_path / "calls"),
+        TM_ENV_FILE=str(tmp_path / "sin-env"),
+    )
     return env, tmp_path / "calls"
 
 
@@ -60,7 +72,7 @@ def test_entrypoint_serves_the_coordinator(fake_commands):
     assert args[1:] == ["serve", "--http-host", "0.0.0.0"]
 
 
-@pytest.mark.parametrize("role", ["unknown", "worker"])
+@pytest.mark.parametrize("role", ["unknown", "head"])
 def test_unknown_role_fails(fake_commands, role):
     env, calls = fake_commands
     result = subprocess.run(
@@ -165,7 +177,7 @@ def env_value(args, name):
 
 def test_start_runs_three_raft_coordinators_each_with_its_database(fake_commands):
     runs = start_runs(fake_commands)
-    assert list(runs) == COORDINATORS
+    assert list(runs) == [*COORDINATORS, *WORKERS]
     members = "c1=http://tm-coordinator-1:8000,c2=http://tm-coordinator-2:8000," \
         "c3=http://tm-coordinator-3:8000"
     token = env_value(runs["tm-coordinator-1"], "TM_COORDINATOR_TOKEN")
@@ -187,10 +199,31 @@ def test_start_runs_three_raft_coordinators_each_with_its_database(fake_commands
         assert coordinator[coordinator.index("--publish") + 1] == f"127.0.0.1:{8000 + i}:8000"
     commands = [json.loads(line)[1:] for line in fake_commands[1].read_text().splitlines()]
     images = [args[-1] for args in commands if args[:2] == ["image", "inspect"]]
-    assert images == ["tournament-management:step-1.5-coordinator"]
+    # El coordinador y el worker usan imágenes distintas.
+    assert images == [
+        "tournament-management:step-1.5-coordinator", "tournament-management:step-1.5-worker",
+    ]
     # Los volúmenes del coordinador único de antes no se tocan.
     volumes = [args[-1] for args in commands if args[:2] == ["volume", "create"]]
     assert not {"tm-state", "tm-postgres-data", "tm-artifacts"} & set(volumes)
+    # Los workers no llevan base ni volumen: solo la lista de coordinadores y su token.
+    worker_token = env_value(runs["tm-worker-1"], "TM_WORKER_TOKEN")
+    assert worker_token and len(worker_token) >= 16 and worker_token != token
+    for name in WORKERS:
+        worker = runs[name]
+        assert "--mount" not in worker and "--publish" not in worker
+        assert worker[worker.index("--stop-timeout") + 1] == "90"
+        assert worker[worker.index("--cpus") + 1] == "1"
+        assert worker[worker.index("--memory") + 1] == "1g"
+        assert env_value(worker, "TM_WORKER_NAME") == name
+        assert env_value(worker, "TM_COORDINATORS") == ",".join(
+            f"http://{c}:8000" for c in COORDINATORS
+        )
+        assert env_value(worker, "TM_WORKER_TOKEN") == worker_token
+        assert worker[-1] == "worker"
+    # El token de coordinadores no llega a los workers (los bots comparten su proceso padre).
+    assert all(env_value(runs[name], "TM_COORDINATOR_TOKEN") is None for name in WORKERS)
+    assert all(env_value(runs[name], "TM_WORKER_TOKEN") == worker_token for name in COORDINATORS)
 
 
 @pytest.mark.parametrize("leftover", ["tm-postgres", "tm-head", "tm-coordinator"])
@@ -219,7 +252,10 @@ def test_build_creates_the_coordinator_image(fake_commands):
         (args[args.index("--target") + 1], args[args.index("--tag") + 1])
         for args in builds
         if args[0] == "build"
-    ] == [("coordinator", "tournament-management:step-1.5-coordinator")]
+    ] == [
+        ("worker", "tournament-management:step-1.5-worker"),
+        ("coordinator", "tournament-management:step-1.5-coordinator"),
+    ]
 
 
 def test_only_the_coordinator_image_installs_postgresql():
@@ -234,7 +270,7 @@ def test_only_the_coordinator_image_installs_postgresql():
     assert "postgresql" not in stages["worker"].lower()
 
 
-@pytest.mark.parametrize("key", ["TM_INTERNAL_TOKEN", "TM_COORDINATOR_TOKEN"])
+@pytest.mark.parametrize("key", ["TM_WORKER_TOKEN", "TM_COORDINATOR_TOKEN"])
 def test_start_generates_new_tokens_unless_exported(fake_commands, tmp_path, key):
     first = env_value(start_runs(fake_commands)["tm-coordinator-1"], key)
     (tmp_path / "calls").unlink()
@@ -353,3 +389,95 @@ def test_local_database_stops_when_server_ends(local_database):
     process = coordinator_with_local_database({**env, "FAKE_EXIT_SERVE": "3"})
     assert process.wait(timeout=20) == 3
     assert logged(log)[-2:] == ["serve-exit", "postgres-SIGINT"]
+
+
+def test_five_coordinators_use_a_five_member_group(fake_commands):
+    runs = start_runs(fake_commands, TM_COORDINATOR_COUNT="5")
+    names = [f"tm-coordinator-{i}" for i in range(1, 6)]
+    assert [n for n in runs if n.startswith("tm-coordinator")] == names
+    members = ",".join(f"c{i}=http://tm-coordinator-{i}:8000" for i in range(1, 6))
+    for i, name in enumerate(names, start=1):
+        assert env_value(runs[name], "TM_RAFT_MEMBERS") == members
+        assert runs[name][runs[name].index("--publish") + 1] == f"127.0.0.1:{8000 + i}:8000"
+    # Los workers conocen a los cinco.
+    assert env_value(runs["tm-worker-1"], "TM_COORDINATORS") == ",".join(
+        f"http://{n}:8000" for n in names
+    )
+
+
+@pytest.mark.parametrize("count", ["1", "4", "x"])
+def test_coordinator_count_must_be_three_or_five(fake_commands, count):
+    env, _ = fake_commands
+    env.update(TEST_OWNED="1", TEST_START="1", TM_COORDINATOR_COUNT=count)
+    result = subprocess.run(
+        ["bash", str(ROOT / "deploy/docker/start-cluster.sh")],
+        env=env, capture_output=True, text=True, timeout=20,
+    )
+    assert result.returncode != 0
+    assert "TM_COORDINATOR_COUNT" in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("extra", "coordinator", "worker"),
+    [
+        ({"TEST_NCPU": "1"}, "1", "1"),
+        ({"TEST_NCPU": "8"}, "2", "1"),
+        ({"TEST_NCPU": "8", "TM_COORDINATOR_CPUS": "3", "TM_WORKER_CPUS": "2"}, "3", "2"),
+    ],
+)
+def test_cpu_limits_never_exceed_the_cpus_docker_sees(fake_commands, extra, coordinator, worker):
+    runs = start_runs(fake_commands, **extra)
+    first, w = runs["tm-coordinator-1"], runs["tm-worker-1"]
+    assert first[first.index("--cpus") + 1] == coordinator
+    assert w[w.index("--cpus") + 1] == worker
+
+
+def run_script(fake_commands, script, *args, **extra):
+    env, calls = fake_commands
+    env.update(TEST_OWNED="1", **extra)
+    result = subprocess.run(
+        ["bash", str(ROOT / "deploy/docker" / script), *args],
+        env=env, capture_output=True, text=True, timeout=20,
+    )
+    commands = [json.loads(line)[1:] for line in calls.read_text().splitlines()] \
+        if calls.exists() else []
+    return result, commands
+
+
+def test_add_worker_reuses_the_cluster_token(fake_commands):
+    # Ningún worker existe todavía (el doble no conoce contenedores): el primero libre es el 1.
+    env, calls = fake_commands
+    env.update(TEST_OWNED="1", TEST_START="1")
+    result = subprocess.run(
+        ["bash", str(ROOT / "deploy/docker/worker.sh"), "add", "7"],
+        env=env, capture_output=True, text=True, timeout=20,
+    )
+    assert result.returncode == 0, result.stderr
+    run = next(json.loads(line)[1:] for line in calls.read_text().splitlines()
+               if json.loads(line)[1:2] == ["run"])
+    assert env_value(run, "TM_WORKER_NAME") == "tm-worker-7"
+    assert env_value(run, "TM_WORKER_TOKEN") == "k" * 32
+    assert run[-1] == "worker"
+
+
+def test_remove_worker_is_an_orderly_stop(fake_commands):
+    result, commands = run_script(fake_commands, "worker.sh", "remove", "2")
+    assert result.returncode == 0, result.stderr
+    assert ["stop", "--timeout", "90", "tm-worker-2"] in commands
+    assert ["container", "rm", "tm-worker-2"] in commands
+
+
+def test_kill_and_stop_a_given_coordinator(fake_commands):
+    result, commands = run_script(fake_commands, "coordinator.sh", "kill", "2")
+    assert result.returncode == 0, result.stderr
+    assert ["kill", "--signal", "KILL", "tm-coordinator-2"] in commands
+    result, _ = run_script(fake_commands, "coordinator.sh", "stop", "9")
+    assert result.returncode != 0
+
+
+def test_stop_with_volumes_only_removes_the_projects_coordinator_volumes(fake_commands):
+    result, commands = run_script(fake_commands, "stop-cluster.sh", "--volumes")
+    assert result.returncode == 0, result.stderr
+    # Sin --volumes jamás se toca un volumen (test_stop_uses_timeout_and_preserves_volume).
+    listing = [c for c in commands if c[:2] == ["volume", "ls"]]
+    assert listing and "label=org.tournament-management.project=tournament-management" in listing[0]
