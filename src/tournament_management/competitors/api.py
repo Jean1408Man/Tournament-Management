@@ -93,9 +93,9 @@ def download_artifact(
     runtime: Services,
     authorization: Annotated[str | None, Header()] = None,
 ) -> Response:
-    if not runtime.internal_token or runtime.artifacts is None:
+    if not runtime.worker_token or runtime.artifacts is None:
         raise ApiError(404, "not_found", "El recurso no existe o no está disponible")
-    expected = f"Bearer {runtime.internal_token}".encode()
+    expected = f"Bearer {runtime.worker_token}".encode()
     if not hmac.compare_digest((authorization or "").encode(), expected):
         raise ApiError(401, "unauthorized", "Token interno ausente o inválido")
     try:

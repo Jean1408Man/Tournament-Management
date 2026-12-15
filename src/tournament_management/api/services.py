@@ -27,7 +27,7 @@ class ApiServices:
     coordinator: TournamentCoordinator | None = None
     # Descarga interna de bots para los workers; token vacío = desactivada.
     artifacts: ArtifactReader | None = None
-    internal_token: str = ""
+    worker_token: str = ""
 
     def create_tournament(
         self,
