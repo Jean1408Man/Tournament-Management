@@ -33,8 +33,9 @@ puerto, uno en Windows y otro en WSL: el navegador llega al de Windows y respond
 "token incorrecto" con la URL del otro. En Windows el modo es siempre
 Docker; en Linux o WSL se usa un clúster local activo si existe y, en otro caso,
 Docker cuando está disponible. Variables: `TM_UI_MODE` (`docker` o `local`) fuerza el modo,
-`TM_UI_PORT` cambia el puerto (8765) y `TM_API` la dirección de la API
-(`http://127.0.0.1:8000`).
+`TM_UI_PORT` cambia el puerto (8765) y `TM_API` la lista de direcciones de la API
+(por defecto, una por coordinador detectado: `http://127.0.0.1:8001`, `8002`, ...; el
+panel prueba cada una hasta que una responde). `TM_API_BASE_PORT` cambia la base (8000).
 
 Si el panel no puede hablar con el clúster de su modo, lo dice en una franja
 amarilla arriba. El caso típico es abrirlo en Windows (modo Docker) con Docker
@@ -52,6 +53,10 @@ con los datos se conservan.
 Arriba, cinco cifras: workers disponibles, ocupación, torneos activos, workers
 ocupados y reintentos de los torneos listados.
 
+- **Coordinadores**: una tarjeta por coordinador con su rol de Raft (líder,
+  seguidor, candidato o caído), el término y el índice confirmado. Se lee de
+  `/internal/raft/status` de cada uno. Elige uno para ver su log. Torneos, partidas
+  y logs se consultan en la base del líder.
 - **Workers**: una tarjeta por worker con su estado (`available` en verde,
   `suspected` parpadeando en ámbar, `lost` o caído en gris) y una barra de
   ocupación. Elige uno para ver su log.
@@ -61,11 +66,11 @@ ocupados y reintentos de los torneos listados.
 - **Intentos sin confirmar**: intentos emitidos que PostgreSQL aún no ha cerrado,
   con su torneo, bots, generación, worker y antigüedad. Pueden superar el número
   de workers: algunos ya terminaron en el worker y esperan que el coordinador
-  confirme su resultado. La ocupación y «workers ocupados» vienen de Ray.
+  confirme su resultado. La ocupación y «workers ocupados» vienen de la capacidad que informa cada worker.
 - **Eventos**: el flujo de eventos del torneo elegido, en vivo, como línea de
   tiempo: `+` creado o emitido, `→` enviado a un worker, `✓` aceptado, `✕` fallo
   o descarte, `⊘` cancelación.
-- **Logs**: del coordinador, del head o de un worker, filtrables por nivel.
+- **Logs**: de un coordinador o de un worker, filtrables por nivel.
 - **Ejecuciones**: las órdenes, con su salida en vivo, el código de salida y la
   carpeta de resultados del escenario.
 
@@ -86,14 +91,14 @@ Los iconos son los de la línea de tiempo del panel **Eventos**:
 - `attempt.lost` (✕): el intento estaba en marcha cuando se reinició el
   coordinador; se da por perdido y se repite. Sale en `coordinator-restart`.
 - `result.discarded` (✕): llegó un resultado que no vale (de un intento viejo, o
-  con el torneo ya cancelado) y se descartó. Sale en `late-result` y en
+  con el torneo ya cancelado) y se descartó. Sale en los escenarios de workers y en
   `cancelled-tournament`.
 - `tournament.cancelled` (⊘): alguien canceló el torneo. Desde ahí no se lanza
   ni se acepta nada.
 - `tournament.blocked` (✕): el torneo se detuvo porque una partida agotó sus
   reintentos. El detalle dice el motivo.
 - `attempt.invalidated` (✕): solo lo emite el planificador de simulación; en el
-  clúster con Ray no aparece.
+  clúster real no aparece.
 
 El final del torneo no tiene evento propio: el torneo pasa a `completed` en el
 panel **Torneos** tras el último `result.accepted`.
@@ -130,9 +135,11 @@ ejecución en curso. "Parar" y "Provocar fallo" piden confirmación.
 
 Antes que nada, el clúster tiene que estar arrancado.
 
-- **Arrancar**: levanta PostgreSQL, el head de Ray, los workers configurados y el coordinador. Tarda entre 1 y 2 minutos. En Docker equivale
-  a `TM_BACKEND=ray bash deploy/docker/start-cluster.sh`; en local, a
-  `bash deploy/local/local-cluster.sh start`.
+- **Arrancar**: levanta 3 o 5 coordinadores (cada uno con su PostgreSQL) y los
+  workers elegidos. Tarda entre 1 y 2 minutos. En Docker equivale a
+  `TM_COORDINATOR_COUNT=N TM_WORKERS=M bash deploy/docker/start-cluster.sh`; en local, a
+  `bash deploy/local/local-cluster.sh start`. Para cambiar entre 3 y 5 coordinadores
+  hay que empezar con nodos vacíos (`stop-cluster.sh --volumes` en una terminal).
   - **Espera (s)**, de 0 a 60: cada worker espera ese tiempo antes de cada
     partida, con los bots ya descargados y sin arrancar (`TM_WORKER_DELAY_MS`).
     Sirve para tener tiempo de matar o pausar un worker en plena partida. No
@@ -157,11 +164,12 @@ actualizan solos cada 5 s.
   - Qué verás: en unos segundos aparece su tarjeta en `available`.
   - Resultado: el coordinador ya puede darle partidas, así que caben más a la
     vez. Se nota en una carga: una partida simultánea adicional por worker, dentro del límite global.
+- **Retirar worker**: retirada ordenada (SIGTERM): acaba la partida que juega, entrega
+  su resultado y se va; no se repite nada ni se gasta un reintento.
 - **Provocar fallo**: mata de golpe un worker que esté en marcha, como si se
   apagara la máquina. Lo que pasa depende de si estaba jugando:
-  - **Sin partidas en curso**: nadie lo nota al momento. Cuando Ray detecta que
-    el nodo murió, unos 15–20 s después, la tarjeta pasa a `lost` y el
-    coordinador deja de contar con él.
+  - **Sin partidas en curso**: nadie lo nota al momento. A los 3 s sin latido la
+    tarjeta pasa a `suspected` y a los 10 s a `lost`; el líder deja de contar con él.
   - **Con una partida en curso**: el intento termina como fallo de
     infraestructura, el worker pasa a `suspected` y la partida se repite en otro
     worker con generación 2 (en **Intentos sin confirmar** sale "reintento 2").
@@ -172,8 +180,20 @@ actualizan solos cada 5 s.
   - En Docker hace `docker start` del contenedor; en local, lo relanza como al
     arrancar el clúster.
   - Qué verás: la tarjeta vuelve a `available` en unos segundos. Si estaba
-    `suspected`, el coordinador espera a que pase la sospecha (45 s) antes de
-    darle partidas.
+    `suspected`, vuelve en cuanto el líder vuelve a oírlo. Un worker que regresa
+    tras darse por perdido arranca con una encarnación nueva y descarta lo viejo.
+
+### Coordinadores
+
+Los selectores ofrecen solo lo que tiene sentido con el estado de Raft del momento.
+
+- **Matar al líder** / **Matar a un seguidor**: SIGKILL (en Docker, cae el nodo
+  entero). Matar al líder provoca una elección; el nuevo líder da por perdidos los
+  intentos en curso y los repite. Con un seguidor el clúster no se entera.
+- **Provocar fallo** / **Parar (ordenado)**: lo mismo sobre un coordinador elegido.
+  Con 3 coordinadores no conviene tener dos caídos a la vez: sin mayoría la API
+  responde 503 hasta que vuelva uno.
+- **Recuperar coordinador**: lo arranca; se pone al día con el líder en unos segundos.
 
 ### Torneo a medida
 
@@ -220,21 +240,14 @@ elige su torneo (empieza por `scn-`) para ver los eventos.
   inundación de stderr, demora excesiva y exceso de salida. El escenario no
   incluye `memory_hog`. El defectuoso pierde en un
   único intento y los workers siguen sanos.
-- **head-loss**: mata el head de Ray, observa 90 s y aplica la recuperación de
-  `deploy/OPERATIONS.md`. No se acepta nada mientras falta el head; después, el
-  torneo termina.
-- **late-result**: fuerza un reintento y luego entrega el resultado del intento
-  viejo. Se rechaza y vale el del reintento.
-- **worker-loss**: mata el worker que juega una partida y lo arranca de nuevo. La
-  partida se repite en otro worker y ningún bot pierde. Es el más útil para
-  enseñar la recuperación.
-- **worker-partition** (solo Docker): corta la red del worker de una partida 60 s
-  y la restablece. Hay un único resultado aceptado, en otro worker, y lo que
-  llegue tarde se descarta.
-- **worker-pause** y **worker-pause (40 s)**: congelan el worker de una partida
-  100 s o 40 s. Con 100 s vence el plazo del intento; con 40 s puede detectar
-  la congelación y reintentar, o terminar normalmente si ningún plazo venció.
-  La pausa no debe causar una derrota del bot.
+- **workers** (`loss`, `pause`, `partition`, `drain`, `leader-and-worker`): matan,
+  congelan, aíslan, retiran con SIGTERM o combinan con la caída del líder a un
+  worker con una partida en curso. Solo Docker. La partida se repite en otro
+  (salvo en `drain`), el resultado tardío se descarta y ningún bot pierde.
+- **coordinators** (`leader-and-follower`, `two-followers`): con 5 coordinadores,
+  matan dos a la vez con intentos en curso. El torneo termina igual y los caídos
+  vuelven y se ponen al día.
+- **raft-etapa2**: la comprobación de la fase de Raft (elecciones, reenvío, catch-up).
 
 Qué hace cada uno por dentro: `experiments/scenarios/README.md`.
 
