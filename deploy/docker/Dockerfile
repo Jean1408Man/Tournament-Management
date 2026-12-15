@@ -1,6 +1,5 @@
-# `worker` instala el paquete sin PostgreSQL; `coordinator` lo copia y añade su
-# base local (L2). build-image.sh solo construye `coordinator`: la imagen y el rol
-# del worker vuelven en la etapa 3 del plan de la Fase 2.
+# `worker` instala el paquete sin PostgreSQL (los workers no guardan nada);
+# `coordinator` lo copia y añade su base local (L2). build-image.sh construye las dos.
 FROM python:3.12.13-slim-trixie AS base
 
 ENV PYTHONUNBUFFERED=1 \
@@ -37,6 +36,8 @@ RUN --mount=type=cache,id=tm-uv-cache,target=/root/.cache/uv \
 COPY bots/ ./bots/
 COPY deploy/docker/entrypoint.sh /usr/local/bin/tm-entrypoint
 RUN chmod 755 /usr/local/bin/tm-entrypoint
+ENTRYPOINT ["/usr/local/bin/tm-entrypoint"]
+CMD ["worker"]
 
 FROM base AS coordinator
 # PostgreSQL de Debian antes que el código: un cambio de código no lo descarga
