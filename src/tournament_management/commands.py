@@ -64,7 +64,7 @@ def doctor(settings: Settings) -> None:
     from tournament_management.app import check_storage
 
     configuration = asdict(settings)
-    for secret in ("database_url", "internal_token", "coordinator_token"):
+    for secret in ("database_url", "worker_token", "coordinator_token"):
         if configuration[secret]:
             configuration[secret] = "[oculta]"
     report = {
@@ -116,6 +116,30 @@ def serve(settings: Settings, parser: argparse.ArgumentParser) -> None:
     )
 
 
+def worker(settings: Settings, parser: argparse.ArgumentParser) -> None:
+    import signal
+
+    from tournament_management.shared.logging import configure_logging
+    from tournament_management.worker.agent import WorkerAgent
+
+    if settings.role != "worker":
+        parser.error("tm worker requiere TM_ROLE=worker")
+    configure_logging(settings.log_level)
+    agent = WorkerAgent.from_settings(settings)
+    # SIGTERM/SIGINT: retirada ordenada. Una segunda señal para en seco.
+    stops = []
+
+    def stop(*_: object) -> None:
+        if stops:
+            agent.abort()
+        stops.append(1)
+        agent.request_stop()
+
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    agent.run()
+
+
 def registry(settings: Settings, args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
     """Consultas del registro. Registrar va por la API: escribir aquí en la base
     de un coordinador saltaría el log replicado."""
@@ -136,7 +160,7 @@ def registry(settings: Settings, args: argparse.Namespace, parser: argparse.Argu
                 from tournament_management.competitors.remote_store import RemoteArtifactStore
 
                 reader = RemoteArtifactStore(
-                    settings.artifact_url, settings.internal_token,
+                    settings.artifact_url, settings.worker_token,
                     max_bytes=settings.artifact_max_bytes,
                     timeout_ms=settings.artifact_download_timeout_ms,
                 )
