@@ -124,8 +124,45 @@ run_checks() {
   FAILURES=$((FAILURES + status))
 }
 
+# Guarda los logs de todos los nodos (Docker) antes de que se borre ningún contenedor:
+# el servicio de cada coordinador y cada worker, sin las líneas de acceso HTTP, que son
+# el 80 % del ruido. Los logs de PostgreSQL de cada coordinador van aparte.
+save_node_logs() {
+  [[ $MODE == docker ]] || return 0
+  local name
+  mkdir -p "$RESULTS/logs"
+  for name in $(docker ps -a --format '{{.Names}}' | grep -E '^tm-(coordinator|worker)-[0-9]+$' | sort -V); do
+    docker logs "$name" 2>&1 | grep '^{' | grep -v 'uvicorn.access' > "$RESULTS/logs/$name.log" || true
+    docker logs "$name" 2>&1 | grep -v '^{' > "$RESULTS/logs/$name.stderr.log" || true
+  done
+  local status deadline
+  for n in $(seq 1 "$NODES"); do
+    # Un coordinador recién reiniciado puede estar arrancando: se le dan hasta 60 s.
+    deadline=$((SECONDS + 60))
+    while :; do
+      status=$(curl -s --max-time 3 "http://127.0.0.1:$((BASE_PORT + n))/internal/raft/status" || true)
+      [[ -n "$status" ]] || ((SECONDS >= deadline)) && break
+      sleep 1
+    done
+    printf 'c%s %s\n' "$n" "${status:-sin respuesta}" >> "$RESULTS/raft-status-final.txt"
+  done
+}
+
+check_consensus() {  # revisión de los registros de Raft de todos los coordinadores
+  [[ $MODE == docker ]] || return 0
+  local out status
+  set +e
+  out=$("$PY" "$TOOLS_DIR/raft_check.py" "$RESULTS")
+  status=$?
+  set -e
+  printf '%s\n' "$out" | tee -a "$RESULTS/resumen.txt"
+  FAILURES=$((FAILURES + status))
+}
+
 finish() {
   wait_followers
+  save_node_logs
+  check_consensus
   verify_evidence
   if ((FAILURES)); then
     log "Resultado: $FAILURES comprobación(es) fallida(s)"
