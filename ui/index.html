@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
 <title>Panel del clúster</title>
 <style>
   :root {
@@ -53,7 +54,9 @@
   .w4 { grid-column: span 4; } .w5 { grid-column: span 5; } .w7 { grid-column: span 7; }
   .w8 { grid-column: span 8; } .w12 { grid-column: span 12; }
   .tall { height: 380px; }
-  @media (max-width: 1100px) { .w4, .w5, .w7, .w8 { grid-column: span 12; } }
+  @media (max-width: 900px) { .w4, .w5, .w7, .w8 { grid-column: span 12; } }
+  /* En una columna, la altura fija dejaba paneles casi vacíos: se ajustan al contenido. */
+  @media (max-width: 900px) { .tall { height: auto; min-height: 120px; max-height: 380px; } }
   section > h2 { font-size: 14px; margin: 0; padding: 12px 16px; display: flex; gap: 10px;
                  align-items: center; border-bottom: 1px solid var(--line); }
   section > h2 small { color: var(--muted); font-weight: 400; font-size: 12px; }
@@ -155,6 +158,10 @@
           font-size: 13px; user-select: none; background: var(--card); display: flex; flex-direction: column; gap: 2px; }
   .chip small { color: var(--muted); font-size: 11px; }
   .chip:hover { border-color: var(--accent); }
+  .chip:focus-visible, .presets button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .timeline:empty::before { content: "Elige un torneo de la lista para ver sus eventos en vivo."; display: block;
+                            padding: 22px 12px; text-align: center; color: var(--muted); }
+  .busyhint { color: var(--warn); font-size: 12px; }
   .chip.on { border-color: var(--accent); color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, var(--card2)); }
   .runhead { display: flex; align-items: center; gap: 10px; padding: 0 12px; }
   .spinner { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--line);
@@ -178,7 +185,7 @@
   <div class="kpi"><span>Ocupación</span><b id="k-busy">–</b></div>
   <div class="kpi"><span>Torneos activos</span><b id="k-active">–</b></div>
   <div class="kpi"><span>Workers ocupados</span><b id="k-running">–</b></div>
-  <div class="kpi"><span>Reintentos (torneos listados)</span><b id="k-retries">–</b></div>
+  <div class="kpi"><span title="Reintentos en los torneos listados">Reintentos</span><b id="k-retries">–</b></div>
 </div>
 <main>
   <section class="w12">
@@ -517,17 +524,17 @@ function tournamentPanel() {
 
   // 1. Torneo
   const t = set("torneo", "Torneo");
-  const format = el("select");
+  const format = el("select", null, null, { name: "format" });
   [["round_robin", "Round-robin (todos contra todos)"], ["elimination", "Eliminación directa"]]
     .forEach(([v, text]) => format.append(new Option(text, v)));
   format.value = tournamentForm.format;
-  const size = el("input", null, null, { type: "number", min: 2, max: 16, value: tournamentForm.size });
+  const size = el("input", null, null, { type: "number", name: "size", min: 2, max: 16, value: tournamentForm.size });
   t.append(field("Formato", "Round-robin: una partida por pareja. Eliminación: el que pierde queda fuera.", format),
            field("Participantes", "De 2 a 16 bots.", size));
 
   // 2. Partida
   const m = set("partida", "Partida");
-  const piles = el("input", null, "mono", { value: tournamentForm.piles, placeholder: "5,5,5" });
+  const piles = el("input", null, "mono", { name: "piles", value: tournamentForm.piles, placeholder: "5,5,5" });
   const presets = el("div", null, "presets");
   PILE_PRESETS.forEach(([name, value]) => {
     const b = el("button", `${name} · ${value}`, null, { type: "button" });
@@ -541,13 +548,17 @@ function tournamentPanel() {
   b.classList.add("wide");
   const chips = el("div", null, "chips");
   meta.bots.forEach((name) => {
-    const chip = el("div", null, "chip" + (tournamentForm.bots.includes(name) ? " on" : ""));
+    const chip = el("div", null, "chip" + (tournamentForm.bots.includes(name) ? " on" : ""),
+      { role: "button", tabIndex: 0, title: "Clic o Enter para elegir o quitar este bot" });
+    chip.setAttribute("aria-pressed", String(tournamentForm.bots.includes(name)));
+    chip.onkeydown = (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); chip.click(); } };
     chip.append(el("span", name), el("small", BOT_NOTES[name] || (name.startsWith("faulty/") ? "falla a propósito" : "")));
     chip.onclick = () => {
       const k = tournamentForm.bots.indexOf(name);
       if (k >= 0) tournamentForm.bots.splice(k, 1);
       else if (tournamentForm.bots.length < 4) tournamentForm.bots.push(name);
       chip.classList.toggle("on", tournamentForm.bots.includes(name));
+      chip.setAttribute("aria-pressed", String(tournamentForm.bots.includes(name)));
       update();
     };
     chips.append(chip);
@@ -565,7 +576,10 @@ function tournamentPanel() {
     bots: tournamentForm.bots, piles: parsePiles(tournamentForm.piles) || [],
   });
   const act = el("div", null, "act");
-  act.append(go, el("span", "Deja la evidencia en experiments/results/load-torneo-…", "muted"));
+  const hint = el("span", "Hay una ejecución en marcha: espera a que termine para crear otro torneo.", "busyhint");
+  hint.id = "busy-hint";
+  hint.hidden = !busy;
+  act.append(go, hint, el("span", "Deja la evidencia en experiments/results/load-torneo-…", "muted"));
   e.append(estimate, act);
 
   function update() {
@@ -625,6 +639,8 @@ function renderCommands() {
 function setBusy(value) {
   busy = value;
   document.querySelectorAll("button[data-run]").forEach((b) => { b.disabled = value || b.dataset.empty === "1"; });
+  const hint = document.getElementById("busy-hint");
+  if (hint) hint.hidden = !value;
 }
 
 async function runCommand(command, arg) {
