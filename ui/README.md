@@ -197,6 +197,14 @@ Los selectores ofrecen solo lo que tiene sentido con el estado de Raft del momen
 
 ### Torneo a medida
 
+El formulario está dividido en Torneo, Partida, Bots y «Lo que va a pasar», que
+estima cuántas partidas habrá y cuánto durarán con el bot `slow` (0,5 s por jugada:
+una partida dura como máximo `fichas × 0,5 s`; con montones `5,5,5` son ~8 s). Para
+ver un torneo avanzar en vivo usa `slow` y los montones «Larga» o «Muy larga»; el
+panel avisa si una partida se acercaría al límite de 60 s. También puedes arrancar el
+clúster con **Espera (s)** para retrasar cada partida. `?tab=Torneo a medida` en la URL
+abre esa pestaña directamente.
+
 Crea un torneo con lo que elijas y lo sigue hasta el final, como una carga de un
 solo torneo:
 
