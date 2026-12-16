@@ -26,6 +26,27 @@ Los de la Fase 1 que mataban o aislaban workers de Ray se retiraron con Ray
   a la vez). Se espera: partida repetida con generación mayor sin derrota
   (`worker_lost` o `leader_changed`), un resultado aceptado por partida, el worker
   vuelve disponible con otra encarnación, y `tm verify` en verde.
+- **`coordinators.sh CASO` — dos coordinadores caídos (solo Docker, 5 coordinadores).**
+  `leader-and-follower` y `two-followers`: con intentos en curso se matan dos
+  coordinadores a la vez. Se espera: el torneo termina, sigue habiendo mayoría; si
+  cae el líder, el nuevo da por perdidos los intentos (`leader_changed`) y los repite.
+- **`pairs.sh CASO` — pares de fallos de la matriz del diseño (solo Docker, 5
+  coordinadores y ≥3 workers).** `follower-and-worker`, `two-workers`,
+  `same-coordinator-processes` (servicio + PostgreSQL del líder),
+  `coordinator-processes-two-nodes` (servicio del líder + PostgreSQL de un seguidor) y
+  `worker-agent-and-node`. Al terminar se restaura todo y se exige que los coordinadores
+  converjan (mismo `last_applied`) y que los workers vuelvan disponibles.
+- **`trace.sh` — traza manual de la sección 4 (solo Docker).** Crea un torneo de
+  eliminación por un seguidor y contrasta cada paso del diseño con lo observado en
+  `traza.md` (14 comprobaciones).
+- **`suspect-load.sh` — falsos «sospechoso» bajo carga (solo Docker).** Sin inyectar
+  fallos, muestrea el estado de los workers cada 0,5 s durante una carga pesada
+  (`TM_SUSPECT_LOAD=nim` para la de partidas cortas). Se espera: ningún worker sano sale
+  de `available` y ningún intento falla por `worker_lost`.
+
+Todos los escenarios de Docker guardan los logs de cada nodo en `logs/` y comprueban el
+consenso con `tools/raft_check.py` (un líder por término; la misma entrada, con el mismo
+término, en todos los nodos).
 - **`faulty-bot.sh` — bots defectuosos.** Seis casos seleccionados de
   `bots/faulty/` contra el óptimo; no incluye `memory_hog`. Se espera: el defectuoso pierde en un único
   intento (`bot_failure`) y los workers siguen sanos.
