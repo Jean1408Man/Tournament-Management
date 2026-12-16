@@ -39,3 +39,10 @@ def test_event_cursor_and_after_cannot_be_combined():
     assert parse_cursor("t1", None, 4) == 4
     with pytest.raises(ApiError):
         parse_cursor("t1", "t1:10", 4)
+
+
+def test_internal_routes_never_reach_the_public_contract():
+    # Las rutas de workers y de consenso (/internal/...) no son parte del contrato /api/v1.
+    paths = create_app(Settings()).openapi()["paths"]
+    assert paths and all(path.startswith(("/api/v1/", "/health", "/ready")) for path in paths)
+    assert not [path for path in paths if "internal" in path]

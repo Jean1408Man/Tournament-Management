@@ -18,6 +18,7 @@ def build_parser() -> argparse.ArgumentParser:
     for name, description in {
         "doctor": "Comprueba configuración, versiones y escritura en el directorio de datos.",
         "serve": "Inicia la API v1 y el coordinador de ejecución configurado.",
+        "worker": "Inicia un worker: pide partidas al líder y las juega.",
         "migrate": "Aplica el esquema pendiente de PostgreSQL.",
         "inspect-bot": "Consulta un bot registrado y comprueba sus bytes.",
         "verify-artifact": "Verifica por hash un artefacto local o descargado (TM_ARTIFACT_URL).",
@@ -61,6 +62,9 @@ def main() -> None:
         return
     if args.command == "doctor":
         command_handlers.doctor(settings)
+        return
+    if args.command == "worker":
+        command_handlers.worker(settings, parser)
         return
     if args.command == "migrate":
         command_handlers.migrate(settings, parser)

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Campaña mínima: cada escenario con repeticiones y tm verify en
 # cada ejecución. Escenarios clave (carga): 5; resto: 3. Hasta la etapa 3 de la
-# Fase 2 solo quedan los escenarios que no matan workers.
+# Fase 2, los de workers (workers.sh) solo corren en Docker.
 # Uso: bash experiments/campaign.sh [docker|local]
 #   TM_CAMPAIGN_KEY_REPS / TM_CAMPAIGN_REPS cambian las repeticiones (local: 1 y 1).
 # Arranca el clúster (deploy/docker/start-cluster.sh o deploy/local/local-cluster.sh), lo
@@ -50,6 +50,27 @@ run "$key" bash experiments/scenarios/load.sh carga-lenta "${SLOW[@]}"
 run "$key" bash experiments/scenarios/load.sh carga-nim "${NIM[@]}"
 run "$rest" bash "$S/faulty-bot.sh"
 run "$rest" bash "$S/coordinator-restart.sh"
+if [[ $mode == docker ]]; then
+  for case in loss pause partition drain leader-and-worker; do
+    run "$rest" bash "$S/workers.sh" "$case"
+  done
+fi
+# Matriz de pares de la Fase 2 (sección 5.2 del diseño): necesita un clúster de 5
+# coordinadores. Cambiar de 3 a 5 exige borrar los volúmenes (stop-cluster.sh --volumes),
+# así que la campaña no lo hace sola: si el clúster no es de 5, avisa y salta estos casos.
+if [[ $mode == docker ]]; then
+  if (($(docker ps --format '{{.Names}}' | grep -cE '^tm-coordinator-[0-9]+$') == 5)); then
+    run "$rest" bash "$S/trace.sh"
+    run "$rest" bash "$S/suspect-load.sh"
+    for case in leader-and-follower two-followers; do run "$rest" bash "$S/coordinators.sh" "$case"; done
+    for case in follower-and-worker two-workers same-coordinator-processes \
+        coordinator-processes-two-nodes worker-agent-and-node; do
+      run "$rest" bash "$S/pairs.sh" "$case"
+    done
+  else
+    echo "Aviso: el clúster no es de 5 coordinadores; se omiten trace, suspect-load, coordinators y pairs" | tee -a "$log"
+  fi
+fi
 cluster TM_MAX_ACTIVE_TOURNAMENTS=3
 run "$key" bash experiments/scenarios/load.sh saturacion --mix elimination:4x6 --bot slow --piles "[5,5,5]"
 if [[ $mode == docker ]]; then MSYS_NO_PATHCONV=1 bash deploy/docker/stop-cluster.sh >/dev/null 2>&1

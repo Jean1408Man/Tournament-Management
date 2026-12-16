@@ -25,16 +25,32 @@ fi
 [[ "$MODE" == docker || "$MODE" == local ]] || { echo "TM_SCENARIO_MODE debe ser docker o local" >&2; exit 2; }
 LOCAL_CLUSTER="bash deploy/local/local-cluster.sh"
 LOCAL_HOME="${TM_LOCAL_HOME:-$HOME/.local/share/tournament-management}"
-LOCAL_DB="postgresql:///tournament_management?host=$LOCAL_HOME/run&port=${TM_LOCAL_PG_PORT:-5433}&user=tm"
+# Coordinadores del clúster: tm-coordinator-N (Docker) o coordinator-N (local).
+if [[ $MODE == docker ]]; then
+  NODES=$(docker ps -a --format '{{.Names}}' 2>/dev/null | grep -cE '^tm-coordinator-[0-9]+$' || true)
+else
+  NODES=$(ls "$LOCAL_HOME/run" 2>/dev/null | grep -cE '^coordinator-[0-9]+\.pid$' || true)
+fi
+((NODES > 0)) || NODES=${TM_COORDINATOR_COUNT:-3}
+node_name() { if [[ $MODE == docker ]]; then echo "tm-coordinator-$1"; else echo "coordinator-$1"; fi; }
 
 # Direcciones de la API separadas por comas. En Docker cada coordinador publica
 # la suya (deploy/docker/start-cluster.sh); en local hay un solo coordinador.
 if [[ $MODE == docker ]]; then
   base="${TM_API_BASE_PORT:-8000}"
-  API="${TM_API:-http://127.0.0.1:$((base + 1)),http://127.0.0.1:$((base + 2)),http://127.0.0.1:$((base + 3))}"
+  # Un coordinador por contenedor tm-coordinator-N en marcha (3 o 5): puerto base + N.
+  default_api=""
+  for _name in $(docker ps -a --format '{{.Names}}' 2>/dev/null | grep -E '^tm-coordinator-[0-9]+$' | sort -V); do
+    default_api+="${default_api:+,}http://127.0.0.1:$((base + ${_name##*-}))"
+  done
+  API="${TM_API:-${default_api:-http://127.0.0.1:$((base + 1))}}"
 else
-  API="${TM_API:-http://127.0.0.1:${TM_API_PORT:-8000}}"
+  # El coordinador N del modo local también sirve en base + N.
+  base="${TM_API_BASE_PORT:-8000}" default_api=""
+  for ((_n = 1; _n <= NODES; _n++)); do default_api+="${default_api:+,}http://127.0.0.1:$((base + _n))"; done
+  API="${TM_API:-$default_api}"
 fi
+BASE_PORT="${TM_API_BASE_PORT:-8000}"
 IFS=, read -r -a APIS <<< "$API"
 CLIENT_RETRY_S="${TM_CLIENT_RETRY_S:-30}"
 
@@ -108,8 +124,45 @@ run_checks() {
   FAILURES=$((FAILURES + status))
 }
 
+# Guarda los logs de todos los nodos (Docker) antes de que se borre ningún contenedor:
+# el servicio de cada coordinador y cada worker, sin las líneas de acceso HTTP, que son
+# el 80 % del ruido. Los logs de PostgreSQL de cada coordinador van aparte.
+save_node_logs() {
+  [[ $MODE == docker ]] || return 0
+  local name
+  mkdir -p "$RESULTS/logs"
+  for name in $(docker ps -a --format '{{.Names}}' | grep -E '^tm-(coordinator|worker)-[0-9]+$' | sort -V); do
+    docker logs "$name" 2>&1 | grep '^{' | grep -v 'uvicorn.access' > "$RESULTS/logs/$name.log" || true
+    docker logs "$name" 2>&1 | grep -v '^{' > "$RESULTS/logs/$name.stderr.log" || true
+  done
+  local status deadline
+  for n in $(seq 1 "$NODES"); do
+    # Un coordinador recién reiniciado puede estar arrancando: se le dan hasta 60 s.
+    deadline=$((SECONDS + 60))
+    while :; do
+      status=$(curl -s --max-time 3 "http://127.0.0.1:$((BASE_PORT + n))/internal/raft/status" || true)
+      [[ -n "$status" ]] || ((SECONDS >= deadline)) && break
+      sleep 1
+    done
+    printf 'c%s %s\n' "$n" "${status:-sin respuesta}" >> "$RESULTS/raft-status-final.txt"
+  done
+}
+
+check_consensus() {  # revisión de los registros de Raft de todos los coordinadores
+  [[ $MODE == docker ]] || return 0
+  local out status
+  set +e
+  out=$("$PY" "$TOOLS_DIR/raft_check.py" "$RESULTS")
+  status=$?
+  set -e
+  printf '%s\n' "$out" | tee -a "$RESULTS/resumen.txt"
+  FAILURES=$((FAILURES + status))
+}
+
 finish() {
   wait_followers
+  save_node_logs
+  check_consensus
   verify_evidence
   if ((FAILURES)); then
     log "Resultado: $FAILURES comprobación(es) fallida(s)"
@@ -213,16 +266,19 @@ verify_evidence() {  # tm verify sobre todo lo guardado; informe en verify.json
   fi
 }
 
-# --- Acciones sobre el coordinador: en Docker, el líder actual (use_leader) ---
-ROLE_PY='import json, urllib.request
-print(json.load(urllib.request.urlopen("http://127.0.0.1:8000/internal/raft/status", timeout=2))["role"])'
-use_leader() {  # Docker: COORDINATOR pasa a ser el contenedor que es líder ahora
-  [[ $MODE == docker ]] || return 0
-  local name deadline=$((SECONDS + 30))
+# --- Acciones sobre el coordinador: use_leader elige el líder actual ---
+# El rol sale de /internal/raft/status (sin token), publicado en cada coordinador.
+raft_role_of() {  # número → rol (vacío si no responde)
+  curl -s --max-time 2 "http://127.0.0.1:$((BASE_PORT + $1))/internal/raft/status" |
+    "$PY" -c 'import json, sys; print(json.load(sys.stdin)["role"])' 2>/dev/null || true
+}
+node_number() { echo "${1##*-}"; }
+use_leader() {  # COORDINATOR pasa a ser el coordinador que es líder ahora
+  local n deadline=$((SECONDS + 30))
   while ((SECONDS < deadline)); do
-    for name in tm-coordinator-1 tm-coordinator-2 tm-coordinator-3; do
-      if [[ "$(MSYS_NO_PATHCONV=1 docker exec "$name" python -c "$ROLE_PY" 2>/dev/null)" == leader ]]; then
-        COORDINATOR="$name"
+    for ((n = 1; n <= NODES; n++)); do
+      if [[ "$(raft_role_of "$n")" == leader ]]; then
+        COORDINATOR="$(node_name "$n")"
         return 0
       fi
     done
@@ -230,13 +286,15 @@ use_leader() {  # Docker: COORDINATOR pasa a ser el contenedor que es líder aho
   done
   log "No hay líder de Raft en 30 s"; exit 2
 }
-own_ready() {  # /ready del propio COORDINATOR (en local, la única dirección)
-  if [[ $MODE == docker ]]; then
-    MSYS_NO_PATHCONV=1 docker exec "$COORDINATOR" python -c \
-      'import urllib.request; urllib.request.urlopen("http://127.0.0.1:8000/ready", timeout=3)'
-  else
-    curl -sf --max-time 5 "${APIS[0]}/ready"
-  fi
+use_follower() {  # COORDINATOR pasa a ser un seguidor (el que tenga el número menor)
+  local n
+  for ((n = 1; n <= NODES; n++)); do
+    if [[ "$(raft_role_of "$n")" == follower ]]; then COORDINATOR="$(node_name "$n")"; return 0; fi
+  done
+  log "No hay seguidor en marcha"; exit 2
+}
+own_ready() {  # /ready del propio COORDINATOR
+  curl -sf --max-time 5 "http://127.0.0.1:$((BASE_PORT + $(node_number "$COORDINATOR")))/ready"
 }
 coordinator_freeze() {
   if [[ $MODE == docker ]]; then
@@ -250,26 +308,28 @@ for pid in filter(str.isdigit, os.listdir("/proc")):
     if b"serve" in argv and any(a.endswith(b"/tm") for a in argv):
         os.kill(int(pid), signal.SIGSTOP)'
   else
-    $LOCAL_CLUSTER pause coordinator >/dev/null
+    $LOCAL_CLUSTER pause "$COORDINATOR" >/dev/null
   fi
 }
 coordinator_kill() {
-  if [[ $MODE == docker ]]; then docker kill --signal KILL "$COORDINATOR" >/dev/null; else $LOCAL_CLUSTER kill coordinator >/dev/null; fi
+  if [[ $MODE == docker ]]; then docker kill --signal KILL "$COORDINATOR" >/dev/null; else $LOCAL_CLUSTER kill "$COORDINATOR" >/dev/null; fi
 }
 coordinator_restore() {  # arranca el coordinador y espera /ready 200; imprime los segundos
   local start=$SECONDS
-  if [[ $MODE == docker ]]; then docker start "$COORDINATOR" >/dev/null; else $LOCAL_CLUSTER restore coordinator >/dev/null; fi
+  if [[ $MODE == docker ]]; then docker start "$COORDINATOR" >/dev/null; else $LOCAL_CLUSTER restore "$COORDINATOR" >/dev/null; fi
   while ((SECONDS - start < 180)); do
     own_ready >/dev/null 2>&1 && { echo $((SECONDS - start)); return 0; }
     sleep 1
   done
   log "Aviso: el coordinador no quedó listo en 180 s"; echo -1
 }
-db_scalar() {
+db_scalar() {  # SQL sobre la base del COORDINATOR actual
   if [[ $MODE == docker ]]; then
     MSYS_NO_PATHCONV=1 docker exec "$COORDINATOR" psql -h /run/postgresql -U tm \
       -d tournament_management -Atc "$1"
   else
-    "$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -1)/psql" "$LOCAL_DB" -Atc "$1"
+    "$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -1)/psql" \
+      "postgresql:///tournament_management?host=$LOCAL_HOME/run/pg-$(node_number "$COORDINATOR")&port=${TM_LOCAL_PG_PORT:-5433}&user=tm" \
+      -Atc "$1"
   fi
 }

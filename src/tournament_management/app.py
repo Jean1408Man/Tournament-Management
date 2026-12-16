@@ -15,6 +15,7 @@ from tournament_management.config import Settings
 from tournament_management.consensus.api import router as raft_router
 from tournament_management.consensus.node import NotLeader, ProposalTimeout
 from tournament_management.database.connection import driver
+from tournament_management.execution.api import internal_router as workers_router
 from tournament_management.runtime import application_services, raft_node, readiness
 from tournament_management.runtime import check_storage as check_storage
 
@@ -50,6 +51,9 @@ def create_app(settings: Settings) -> FastAPI:
     )
     app.state.services = None
     app.state.raft = None
+    app.state.members = settings.members
+    app.state.worker_token = settings.worker_token
+    app.state.poll_wait_s = settings.worker_poll_wait_ms / 1000
     app.state.package_version = __version__
     app.state.readiness = lambda: readiness(settings, app.state.services, app.state.raft)
     install_error_handlers(app)
@@ -72,4 +76,5 @@ def create_app(settings: Settings) -> FastAPI:
     app.include_router(api_router)
     app.include_router(internal_artifacts_router)
     app.include_router(raft_router)
+    app.include_router(workers_router)
     return app

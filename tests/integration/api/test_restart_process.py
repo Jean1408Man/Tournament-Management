@@ -30,6 +30,7 @@ def crash_server(database, tmp_path):
                     + urlencode(conninfo_to_dict(database), quote_via=quote),
                     "data_dir": str(tmp_path / "state"),
                     "retry_delay_ms": 0,
+                    "execution_backend": "local",
                 }
             )
         )

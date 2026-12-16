@@ -26,6 +26,7 @@ from psycopg.conninfo import conninfo_to_dict, make_conninfo
 from tournament_management.database.connection import migrate
 
 TOKEN = "raft-test-" + "x" * 22
+WORKER_TOKEN = "worker-test-" + "y" * 20
 NAMES = ("c1", "c2", "c3")
 
 
@@ -42,6 +43,7 @@ class RaftCluster:
         self.ports = {name: free_port() for name in NAMES}
         self.schemas = {name: f"raft_{name}_{uuid4().hex[:8]}" for name in NAMES}
         self.processes: dict[str, subprocess.Popen] = {}
+        self.workers: dict[str, subprocess.Popen] = {}
         self.members = ",".join(f"{n}=http://127.0.0.1:{p}" for n, p in self.ports.items())
         for name in NAMES:
             self.empty(name)
@@ -83,6 +85,7 @@ class RaftCluster:
             TM_NODE_ID=name,
             TM_RAFT_MEMBERS=self.members,
             TM_COORDINATOR_TOKEN=TOKEN,
+            TM_WORKER_TOKEN=WORKER_TOKEN,
             TM_DATABASE_URL="postgresql:///?"
             + urlencode(conninfo_to_dict(self.conninfo(name)), quote_via=quote),
             TM_HTTP_PORT=str(self.ports[name]),
@@ -90,13 +93,47 @@ class RaftCluster:
             # Plazo corto para que una orden sin mayoría falle pronto en las pruebas.
             TM_PROPOSE_TIMEOUT_MS="4000",
             TM_RETRY_DELAY_MS="0",
-            **extra,
+            TM_EXECUTION_BACKEND="local",
         )
+        env.update(extra)
         stream = (self.root / f"{name}.log").open("a")
         self.processes[name] = subprocess.Popen(
             [sys.executable, "-m", "tournament_management", "serve"],
             env=env, stdout=stream, stderr=stream,
         )
+
+    def start_worker(self, name: str, **extra: str) -> None:
+        """Un `tm worker` real, con la lista de los tres coordinadores."""
+        env = {key: value for key, value in os.environ.items() if not key.startswith("TM_")}
+        env.update(
+            TM_ROLE="worker",
+            TM_WORKER_NAME=name,
+            TM_WORKER_TOKEN=WORKER_TOKEN,
+            TM_COORDINATORS=",".join(f"http://127.0.0.1:{p}" for p in self.ports.values()),
+            TM_WORKER_DELAY_MS="0",
+        )
+        env.update(extra)
+        stream = (self.root / f"{name}.log").open("a")
+        self.workers[name] = subprocess.Popen(
+            [sys.executable, "-m", "tournament_management", "worker"],
+            env=env, stdout=stream, stderr=stream,
+        )
+
+    def kill_worker(self, name: str) -> None:
+        process = self.workers[name]
+        process.send_signal(signal.SIGCONT)
+        process.kill()
+        process.wait(timeout=10)
+
+    def pause_worker(self, name: str) -> None:
+        self.workers[name].send_signal(signal.SIGSTOP)
+
+    def resume_worker(self, name: str) -> None:
+        self.workers[name].send_signal(signal.SIGCONT)
+
+    def worker_log(self, name: str) -> list[str]:
+        path = self.root / f"{name}.log"
+        return path.read_text().splitlines() if path.exists() else []
 
     def start_all(self, **extra: str) -> None:
         for name in NAMES:
@@ -117,6 +154,11 @@ class RaftCluster:
             self.processes[name].send_signal(signal.SIGCONT)
 
     def stop_all(self) -> None:
+        for process in self.workers.values():
+            if process.poll() is None:
+                process.send_signal(signal.SIGCONT)
+                process.kill()
+                process.wait(timeout=10)
         for process in self.processes.values():
             if process.poll() is None:
                 process.send_signal(signal.SIGCONT)

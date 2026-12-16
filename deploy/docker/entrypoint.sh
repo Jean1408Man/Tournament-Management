@@ -82,8 +82,14 @@ case "$role" in
     fi
     exec "${serve[@]}"
     ;;
+  worker)
+    # Sin base ni volumen: solo pide partidas al líder (TM_COORDINATORS) y las juega.
+    # SIGTERM = retirada ordenada: termina su partida, entrega y sale.
+    export TM_ROLE=worker
+    exec tm worker "$@"
+    ;;
   *)
-    printf 'Rol desconocido: %s. Use coordinator.\n' "$role" >&2
+    printf 'Rol desconocido: %s. Use coordinator o worker.\n' "$role" >&2
     exit 2
     ;;
 esac

@@ -18,8 +18,10 @@ from tournament_management.consensus.transport import Peer
 from tournament_management.database.connection import check_schema, connect
 from tournament_management.database.unit_of_work import PostgresUnitOfWork
 from tournament_management.execution.backends.local import LocalExecution
+from tournament_management.execution.backends.native import NativeExecution
 from tournament_management.execution.backends.registered import run_registered_match
 from tournament_management.execution.coordinator import TournamentCoordinator
+from tournament_management.execution.membership import WorkerRegistry
 from tournament_management.execution.policy import ExecutionPolicy
 from tournament_management.replication.apply import apply
 from tournament_management.replication.services import (
@@ -111,7 +113,7 @@ class Leadership:
         self,
         raft: RaftNode,
         services: ApiServices,
-        build: Callable[[], tuple[LocalExecution, TournamentCoordinator]],
+        build: Callable[[], tuple[LocalExecution | NativeExecution, TournamentCoordinator]],
         *,
         interval_s: float,
         grace_s: float,
@@ -223,7 +225,7 @@ def _services(settings: Settings, raft: RaftNode | None) -> Iterator[ApiServices
         work_factory=work_factory,
         max_upload_bytes=settings.artifact_max_bytes,
         artifacts=store,
-        internal_token=settings.internal_token,
+        worker_token=settings.worker_token,
     )
     policy = ExecutionPolicy(
         **{field.name: getattr(settings, field.name) for field in fields(ExecutionPolicy)}
@@ -233,12 +235,24 @@ def _services(settings: Settings, raft: RaftNode | None) -> Iterator[ApiServices
     # porque el liderazgo pasó a otro término.
     lost_detail = "coordinator_restart" if alone else "leader_changed"
 
-    def build() -> tuple[LocalExecution, TournamentCoordinator]:
-        backend = LocalExecution(
-            lambda attempt, cancel: run_registered_match(
-                attempt, store, cancel=cancel, delay_ms=settings.worker_delay_ms
-            ),
-        )
+    def build() -> "tuple[LocalExecution | NativeExecution, TournamentCoordinator]":
+        backend: LocalExecution | NativeExecution
+        if settings.execution_backend == "local":
+            # Solo pruebas y desarrollo: el líder juega las partidas, de una en una.
+            backend = LocalExecution(
+                lambda attempt, cancel: run_registered_match(
+                    attempt, store, cancel=cancel, delay_ms=settings.worker_delay_ms
+                ),
+            )
+        else:
+            backend = NativeExecution(
+                WorkerRegistry(
+                    suspect_s=settings.worker_suspect_ms / 1000,
+                    lost_s=settings.worker_lost_ms / 1000,
+                ),
+                declare_grace_s=settings.worker_suspect_ms / 1000,
+                poll_wait_s=settings.worker_poll_wait_ms / 1000,
+            )
         coordinator = TournamentCoordinator(
             work_factory, backend, results, policy, lost_detail=lost_detail
         )

@@ -183,3 +183,16 @@ Solo añade cosas a la 1.1.0; nada de lo anterior cambia de forma.
   coordinador que pasa a ser líder da por perdidas las partidas que estaban en
   curso con el anterior.
 - **`/workers`** responde, desde cualquier coordinador, lo que ve el líder.
+- **Workers propios (etapa 3).** Sin cambios de forma; cambia lo que significan:
+  - `/workers` lista los workers que se han presentado al líder. `suspected`
+    es "3 s sin señal" y `lost` es "10 s sin señal" (configurables:
+    `TM_WORKER_SUSPECT_MS`, `TM_WORKER_LOST_MS`). Un worker `suspected` no recibe
+    trabajo nuevo.
+  - Un worker que se retira (señal de parada) sigue `available` hasta irse; su
+    `capacity` baja a lo que aún está terminando, así que no ofrece huecos.
+  - `capacity` es el número de huecos del worker, y `running_attempts` las
+    partidas que tiene asignadas.
+  - **Motivos nuevos** en `outcome.reason` de un intento fallido (se reintenta
+    como cualquier fallo de infraestructura, sin derrota de ningún bot):
+    `worker_lost` (el worker dejó de dar señal o se reinició) y
+    `attempt_not_declared` (el líder le entregó el intento y no lo declaró).

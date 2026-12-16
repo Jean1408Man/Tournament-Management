@@ -22,6 +22,7 @@ ALLOWED = {
     "api": {"api", "shared", "competitors", "tournaments", "execution", "events"},
     "verification": {"verification", "shared", "tournaments"},
     "consensus": {"consensus", "shared", "api"},
+    "worker": {"worker", "shared", "game", "competitors", "execution"},
     "replication": {
         "replication", "shared", "competitors", "tournaments", "events", "database",
     },

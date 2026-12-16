@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
 <title>Panel del clúster</title>
 <style>
   :root {
@@ -53,7 +54,9 @@
   .w4 { grid-column: span 4; } .w5 { grid-column: span 5; } .w7 { grid-column: span 7; }
   .w8 { grid-column: span 8; } .w12 { grid-column: span 12; }
   .tall { height: 380px; }
-  @media (max-width: 1100px) { .w4, .w5, .w7, .w8 { grid-column: span 12; } }
+  @media (max-width: 900px) { .w4, .w5, .w7, .w8 { grid-column: span 12; } }
+  /* En una columna, la altura fija dejaba paneles casi vacíos: se ajustan al contenido. */
+  @media (max-width: 900px) { .tall { height: auto; min-height: 120px; max-height: 380px; } }
   section > h2 { font-size: 14px; margin: 0; padding: 12px 16px; display: flex; gap: 10px;
                  align-items: center; border-bottom: 1px solid var(--line); }
   section > h2 small { color: var(--muted); font-weight: 400; font-size: 12px; }
@@ -71,6 +74,8 @@
   .s-info { --c: var(--info); } .s-muted { --c: var(--muted); } .s-accent { --c: var(--accent); }
   /* Workers */
   .tiles { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
+  #coordinators { grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); }
+  .tile .name .mono { white-space: nowrap; }
   .tile { background: var(--card2); border: 1px solid var(--line); border-radius: 12px;
           padding: 10px 12px; cursor: pointer; transition: transform .15s, border-color .15s; }
   .tile:hover { transform: translateY(-2px); border-color: var(--accent); }
@@ -126,17 +131,44 @@
   .cmd h3 { margin: 0; font-size: 13px; }
   .cmd p { margin: 0; color: var(--muted); font-size: 12px; flex: 1; }
   .cmd .act { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
-  .form { display: grid; gap: 10px; padding: 12px; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); }
-  .form label { display: flex; flex-direction: column; gap: 5px; color: var(--muted); font-size: 12px; }
-  .chips { display: flex; gap: 6px; flex-wrap: wrap; }
-  .chip { padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line); cursor: pointer;
-          font-size: 12px; user-select: none; background: var(--card2); }
+  .tform { display: grid; gap: 16px; padding: 16px; grid-template-columns: 1fr 1fr; }
+  @media (max-width: 800px) { .tform { grid-template-columns: 1fr; } }
+  .tform .act { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }
+  .tform .act button { padding: 9px 22px; font-size: 14px; font-weight: 700; }
+  .tform fieldset { margin: 0; padding: 14px 16px 16px; border: 1px solid var(--line); border-radius: 12px;
+                    background: var(--card2); display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+  .tform legend { padding: 0 8px; font-size: 12px; font-weight: 700; letter-spacing: .04em;
+                  text-transform: uppercase; color: var(--accent); }
+  .field { display: flex; flex-direction: column; gap: 6px; }
+  .field > span { font-weight: 600; font-size: 13px; }
+  .field > small { color: var(--muted); font-size: 12px; line-height: 1.4; }
+  .field input, .field select { width: 100%; box-sizing: border-box; padding: 8px 10px; font-size: 14px; }
+  .tform .wide { grid-column: 1 / -1; }
+  .presets { display: flex; gap: 8px; flex-wrap: wrap; }
+  .presets button { padding: 6px 12px; }
+  .presets button.on { border-color: var(--accent); color: var(--accent); }
+  .estimate { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+  .estimate div { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+  .estimate b { display: block; font-size: 18px; margin-top: 2px; }
+  .estimate span { color: var(--muted); font-size: 12px; }
+  .estimate .warnbox { grid-column: 1 / -1; border-color: color-mix(in srgb, var(--warn) 55%, transparent);
+                       color: var(--warn); font-size: 12px; }
+  .chips { display: grid; gap: 8px; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
+  .chip { padding: 9px 12px; border-radius: 10px; border: 1px solid var(--line); cursor: pointer;
+          font-size: 13px; user-select: none; background: var(--card); display: flex; flex-direction: column; gap: 2px; }
+  .chip small { color: var(--muted); font-size: 11px; }
+  .chip:hover { border-color: var(--accent); }
+  .chip:focus-visible, .presets button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .timeline:empty::before { content: "Elige un torneo de la lista para ver sus eventos en vivo."; display: block;
+                            padding: 22px 12px; text-align: center; color: var(--muted); }
+  .busyhint { color: var(--warn); font-size: 12px; }
   .chip.on { border-color: var(--accent); color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, var(--card2)); }
   .runhead { display: flex; align-items: center; gap: 10px; padding: 0 12px; }
   .spinner { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--line);
              border-top-color: var(--accent); animation: spin .8s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
   @media (max-width: 600px) { header, .kpis, main { padding-left: 12px; padding-right: 12px; } }
+  .startopts { display: inline-flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 </style>
 </head>
 <body>
@@ -153,9 +185,13 @@
   <div class="kpi"><span>Ocupación</span><b id="k-busy">–</b></div>
   <div class="kpi"><span>Torneos activos</span><b id="k-active">–</b></div>
   <div class="kpi"><span>Workers ocupados</span><b id="k-running">–</b></div>
-  <div class="kpi"><span>Reintentos (torneos listados)</span><b id="k-retries">–</b></div>
+  <div class="kpi"><span title="Reintentos en los torneos listados">Reintentos</span><b id="k-retries">–</b></div>
 </div>
 <main>
+  <section class="w12">
+    <h2>Coordinadores <small>grupo Raft · elige uno para ver su log</small></h2>
+    <div class="body"><div class="tiles" id="coordinators"></div></div>
+  </section>
   <section class="w5 tall">
     <h2>Workers <small>elige uno para ver su log</small></h2>
     <div class="body"><div class="tiles" id="workers"></div></div>
@@ -197,9 +233,14 @@
 const token = new URLSearchParams(location.search).get("token") || "";
 const $ = (id) => document.getElementById(id);
 const withToken = (p) => p + (p.includes("?") ? "&" : "?") + "token=" + encodeURIComponent(token);
-let meta = null, metaKey = "", busy = false, activeTab = null;
+let meta = null, metaKey = "", busy = false, activeTab = new URLSearchParams(location.search).get("tab");  // ?tab=Torneo a medida
 let selectedTournament = null, eventsSource = null, logsSource = null, runSource = null;
-const tournamentForm = { format: "round_robin", size: 4, bots: ["optimal", "random_bot"], piles: "5,5,5" };
+const tournamentForm = { format: "round_robin", size: 4, bots: ["slow"], piles: "5,5,5" };
+// Qué hace cada bot, para elegirlo sin abrir el código.
+const BOT_NOTES = { optimal: "juega perfecto y rápido", random_bot: "juega al azar", slow: "piensa 0,5 s por jugada" };
+const SLOW_MOVE_S = 0.5, MATCH_LIMIT_S = 60;  // bots/slow.py y TM_MATCH_TIMEOUT_MS
+const PILE_PRESETS = [["Corta", "5,5,5"], ["Media", "10,10,10"], ["Larga", "15,15,15"], ["Muy larga", "25,25,25"]];
+const startOptions = { coordinators: 3, workers: 3 };
 let startDelay = 0;  // segundos de espera del worker antes de cada partida (TM_WORKER_DELAY_MS)
 
 async function getJSON(path) {
@@ -220,7 +261,7 @@ function el(tag, text, cls, attrs) {
 const tone = { available: "s-ok", running: "s-info", completed: "s-ok", suspected: "s-warn",
   created: "s-muted", queued: "s-muted", lost: "s-bad", blocked: "s-bad", cancelled: "s-warn",
   "caído": "s-bad" };
-const badge = (text) => el("span", text, "badge " + (tone[text] || "s-muted"));
+const badge = (text, label) => el("span", label || text, "badge " + (tone[text] || "s-muted"));
 
 function showError(target, error) {
   $(target).replaceChildren(el("div", "No disponible: " + error.message, "error"));
@@ -230,12 +271,29 @@ function showOffline() {
   for (const id of ["k-workers", "k-busy", "k-active", "k-running", "k-retries"]) {
     $(id).textContent = "–";
   }
-  for (const id of ["workers", "tournaments", "attempts"]) {
+  for (const id of ["coordinators", "workers", "tournaments", "attempts"]) {
     $(id).replaceChildren(el("div", "El clúster está apagado o arrancando.", "empty"));
   }
   $("attempts-note").textContent = "";
   $("dot").classList.add("off");
   $("status").textContent = "clúster no disponible · " + new Date().toLocaleTimeString();
+}
+
+// --- Coordinadores (rol de Raft; el panel los lee de /internal/raft/status) ---
+function refreshCoordinators() {
+  const box = $("coordinators");
+  box.replaceChildren();
+  for (const c of (meta && meta.coordinators) || []) {
+    const role = !c.up ? "caído" : c.role === "leader" ? "líder" : c.role === "follower" ? "seguidor"
+      : c.role === "candidate" ? "candidato" : "sin respuesta";
+    const tile = el("div", null, "tile" + (!c.up ? " down" : "") + ($("log-source").value === c.name ? " selected" : ""));
+    const name = el("div", null, "name");
+    name.append(el("span", c.name, "mono"), badge(c.role === "leader" ? "available" : !c.up ? "lost" : "suspected", role));
+    tile.append(name, el("small", c.up && c.term != null ? `término ${c.term} · commit ${c.commit_index}` : "sin datos"));
+    tile.onclick = () => chooseLog(c.name);
+    box.append(tile);
+  }
+  if (!box.children.length) box.append(el("div", "Ningún coordinador.", "empty"));
 }
 
 // --- Workers ---
@@ -393,15 +451,28 @@ $("log-level").onchange = () => {
 
 // --- Órdenes ---
 function argInput(c) {
-  if (c.arg === "delay") {
+  if (c.arg === "start") {
+    const box = el("span", null, "startopts");
     const delay = el("input", null, "mono", { type: "number", min: 0, max: 60, step: 1,
       value: startDelay, title: "Espera (s) de cada worker antes de cada partida" });
     delay.oninput = () => { startDelay = Number(delay.value); };
-    return delay;
+    const count = el("select", null, null, { title: "Coordinadores del grupo Raft" });
+    [3, 5].forEach((n) => count.append(new Option(`${n} coordinadores`, n)));
+    count.value = startOptions.coordinators;
+    count.onchange = () => { startOptions.coordinators = Number(count.value); };
+    const workers = el("input", null, "mono", { type: "number", min: 0, max: 16, step: 1,
+      value: startOptions.workers, title: "Workers que se arrancan" });
+    workers.oninput = () => { startOptions.workers = Number(workers.value); };
+    box.append(el("span", "espera (s)", "muted"), delay, count, el("span", "workers", "muted"), workers);
+    return box;
   }
   const select = el("select");
-  const workers = meta.workers || [];
-  if (c.arg === "worker-next") {
+  const workers = meta.workers || [], nodes = meta.coordinators || [];
+  if (c.arg === "coordinator-up") {
+    nodes.filter((n) => n.up).forEach((n) => select.append(new Option(n.name, n.name)));
+  } else if (c.arg === "coordinator-down") {
+    nodes.filter((n) => !n.up).forEach((n) => select.append(new Option(n.name, n.name)));
+  } else if (c.arg === "worker-next") {
     if (meta.next_worker) select.append(new Option(meta.next_worker, meta.next_worker));
   } else if (c.arg === "worker-up") {
     workers.filter((w) => w.up).forEach((w) => select.append(new Option(w.name, w.name)));
@@ -419,63 +490,133 @@ function commandCard(c) {
   const card = el("div", null, "cmd");
   card.append(el("h3", c.label), el("p", c.desc));
   const act = el("div", null, "act"), input = argInput(c);
-  const danger = /stop|fail/.test(c.id);
+  const danger = /stop|fail|kill|remove/.test(c.id);
   const button = el("button", "Ejecutar", danger ? "danger" : "primary");
   button.dataset.run = "1";
-  if (c.arg === "delay") act.append(el("span", "espera (s)", "muted"));
   if (input) {
     act.append(input);
     if (input.tagName === "SELECT" && !input.options.length) {
       button.disabled = true;
       button.dataset.empty = "1";
-      act.append(el("span", c.arg === "worker-down" ? "ninguno caído" : "ninguno", "muted"));
+      act.append(el("span", /down$/.test(c.arg) ? "ninguno caído" : "ninguno", "muted"));
     }
   }
-  button.onclick = () => runCommand(c, c.arg === "delay" ? startDelay : input ? input.value : null);
+  button.onclick = () => runCommand(c, c.arg === "start" ? { delay: startDelay, ...startOptions } : input ? input.value : null);
   act.append(button);
   card.append(act);
   return card;
 }
 
+function parsePiles(text) {
+  const list = text.split(",").map((t) => Number(t.trim()));
+  return list.length >= 1 && list.length <= 5 && list.every((n) => Number.isInteger(n) && n >= 1 && n <= 50) ? list : null;
+}
+
 function tournamentPanel() {
-  const box = el("div", null, "form");
-  const format = el("select");
-  [["round_robin", "Round-robin (todos contra todos)"], ["elimination", "Eliminación"]]
-    .forEach(([v, t]) => format.append(new Option(t, v)));
+  const box = el("div", null, "tform");
+  const field = (title, hint, node) => {
+    const f = el("label", null, "field");
+    f.append(el("span", title), node);
+    if (hint) f.append(el("small", hint));
+    return f;
+  };
+  const set = (name, legend) => { const f = el("fieldset"); f.append(el("legend", legend)); box.append(f); return f; };
+
+  // 1. Torneo
+  const t = set("torneo", "Torneo");
+  const format = el("select", null, null, { name: "format" });
+  [["round_robin", "Round-robin (todos contra todos)"], ["elimination", "Eliminación directa"]]
+    .forEach(([v, text]) => format.append(new Option(text, v)));
   format.value = tournamentForm.format;
-  format.onchange = () => { tournamentForm.format = format.value; };
-  const size = el("input", null, null, { type: "number", min: 2, max: 16, value: tournamentForm.size });
-  size.oninput = () => { tournamentForm.size = Number(size.value); };
-  const piles = el("input", null, "mono", { value: tournamentForm.piles, placeholder: "5,5,5" });
-  piles.oninput = () => { tournamentForm.piles = piles.value; };
+  const size = el("input", null, null, { type: "number", name: "size", min: 2, max: 16, value: tournamentForm.size });
+  t.append(field("Formato", "Round-robin: una partida por pareja. Eliminación: el que pierde queda fuera.", format),
+           field("Participantes", "De 2 a 16 bots.", size));
+
+  // 2. Partida
+  const m = set("partida", "Partida");
+  const piles = el("input", null, "mono", { name: "piles", value: tournamentForm.piles, placeholder: "5,5,5" });
+  const presets = el("div", null, "presets");
+  PILE_PRESETS.forEach(([name, value]) => {
+    const b = el("button", `${name} · ${value}`, null, { type: "button" });
+    b.onclick = () => { tournamentForm.piles = value; piles.value = value; update(); };
+    presets.append(b);
+  });
+  m.append(field("Montones de fichas", "Separados por comas: de 1 a 5 montones, cada uno de 1 a 50. Más fichas, partidas más largas.", piles), presets);
+
+  // 3. Bots
+  const b = set("bots", "Bots");
+  b.classList.add("wide");
   const chips = el("div", null, "chips");
-  meta.bots.forEach((b) => {
-    const chip = el("span", b, "chip" + (tournamentForm.bots.includes(b) ? " on" : ""));
+  meta.bots.forEach((name) => {
+    const chip = el("div", null, "chip" + (tournamentForm.bots.includes(name) ? " on" : ""),
+      { role: "button", tabIndex: 0, title: "Clic o Enter para elegir o quitar este bot" });
+    chip.setAttribute("aria-pressed", String(tournamentForm.bots.includes(name)));
+    chip.onkeydown = (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); chip.click(); } };
+    chip.append(el("span", name), el("small", BOT_NOTES[name] || (name.startsWith("faulty/") ? "falla a propósito" : "")));
     chip.onclick = () => {
-      const i = tournamentForm.bots.indexOf(b);
-      if (i >= 0) tournamentForm.bots.splice(i, 1);
-      else if (tournamentForm.bots.length < 4) tournamentForm.bots.push(b);
-      chip.classList.toggle("on", tournamentForm.bots.includes(b));
+      const k = tournamentForm.bots.indexOf(name);
+      if (k >= 0) tournamentForm.bots.splice(k, 1);
+      else if (tournamentForm.bots.length < 4) tournamentForm.bots.push(name);
+      chip.classList.toggle("on", tournamentForm.bots.includes(name));
+      chip.setAttribute("aria-pressed", String(tournamentForm.bots.includes(name)));
+      update();
     };
     chips.append(chip);
   });
-  const label = (text, node) => { const l = el("label", text); l.append(node); return l; };
+  b.append(el("small", "Elige de 1 a 4. Se reparten por turnos entre los participantes. Para ver el torneo avanzar en vivo, usa «slow».", "muted"), chips);
+
+  // 4. Resumen y duración estimada
+  const e = set("estimado", "Lo que va a pasar");
+  e.classList.add("wide");
+  const estimate = el("div", null, "estimate");
   const go = el("button", "Crear torneo", "primary");
   go.dataset.run = "1";
-  go.onclick = () => {
-    const pileList = tournamentForm.piles.split(",").map((s) => Number(s.trim()));
-    runCommand({ id: "tournament", label: "Crear torneo" }, {
-      format: tournamentForm.format, size: tournamentForm.size,
-      bots: tournamentForm.bots, piles: pileList,
-    });
-  };
-  const botsLabel = label("Bots (hasta 4; se reparten por turnos entre los participantes)", chips);
-  botsLabel.style.gridColumn = "1 / -1";
-  box.append(label("Formato", format), label("Número de bots (2–16)", size),
-             label("Montones (de 1 a 5, cada uno de 1 a 50)", piles), botsLabel);
-  const actions = el("div", null, "act");
-  actions.append(go, el("span", "Deja la evidencia en experiments/results/load-torneo-…", "muted"));
-  box.append(actions);
+  go.onclick = () => runCommand({ id: "tournament", label: "Crear torneo" }, {
+    format: tournamentForm.format, size: tournamentForm.size,
+    bots: tournamentForm.bots, piles: parsePiles(tournamentForm.piles) || [],
+  });
+  const act = el("div", null, "act");
+  const hint = el("span", "Hay una ejecución en marcha: espera a que termine para crear otro torneo.", "busyhint");
+  hint.id = "busy-hint";
+  hint.hidden = !busy;
+  act.append(go, hint, el("span", "Deja la evidencia en experiments/results/load-torneo-…", "muted"));
+  e.append(estimate, act);
+
+  function update() {
+    tournamentForm.format = format.value;
+    tournamentForm.size = Number(size.value);
+    tournamentForm.piles = piles.value;
+    const list = parsePiles(piles.value);
+    const n = tournamentForm.size;
+    const matches = tournamentForm.format === "round_robin" ? (n * (n - 1)) / 2 : n - 1;
+    const workers = (meta.workers || []).filter((w) => w.up).length || 1;
+    const tokens = list ? list.reduce((a, c) => a + c, 0) : 0;
+    const slow = tournamentForm.bots.includes("slow");
+    // Entre dos bots lentos hay una jugada por ficha, de 0,5 s cada una (cota superior).
+    const per = tokens * SLOW_MOVE_S;
+    const cell = (label, value) => { const d = el("div"); d.append(el("span", label), el("b", value)); return d; };
+    const parts = [cell("Partidas", Number.isFinite(matches) ? matches : "–"),
+                   cell("Fichas por partida", list ? tokens : "–")];
+    if (slow && list) {
+      parts.push(cell("Una partida, como máximo", `≈ ${Math.round(per)} s`),
+                 cell(`Torneo con ${workers} worker(s)`, `≈ ${Math.max(1, Math.round((matches * per) / workers))} s`));
+      if (per > MATCH_LIMIT_S - 5) {
+        const w = el("div", `Una partida entre bots lentos podría pasar el límite de ${MATCH_LIMIT_S} s y perder por tiempo. Reduce los montones.`, "warnbox");
+        parts.push(w);
+      }
+    } else if (list) {
+      parts.push(cell("Duración", "segundos: bots rápidos"));
+    }
+    if (!list) parts.push(el("div", "Montones no válidos: de 1 a 5 números, cada uno de 1 a 50.", "warnbox"));
+    estimate.replaceChildren(...parts);
+    const invalid = !list || !tournamentForm.bots.length || !(n >= 2 && n <= 16);
+    go.dataset.empty = invalid ? "1" : "";  // setBusy respeta este marcador
+    go.disabled = busy || invalid;
+  }
+  format.onchange = update;
+  size.oninput = update;
+  piles.oninput = update;
+  update();
   return box;
 }
 
@@ -498,11 +639,13 @@ function renderCommands() {
 function setBusy(value) {
   busy = value;
   document.querySelectorAll("button[data-run]").forEach((b) => { b.disabled = value || b.dataset.empty === "1"; });
+  const hint = document.getElementById("busy-hint");
+  if (hint) hint.hidden = !value;
 }
 
 async function runCommand(command, arg) {
   const what = typeof arg === "string" && arg ? ` ${arg}` : "";
-  if (/stop|fail/.test(command.id) && !confirm(`¿Ejecutar "${command.label}${what}"?`)) return;
+  if (/stop|fail|kill|remove/.test(command.id) && !confirm(`¿Ejecutar "${command.label}${what}"?`)) return;
   const response = await fetch("/api/run", {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-TM-UI-Token": token },
@@ -557,10 +700,11 @@ async function loadMeta(first) {
     const current = $("log-source").value;
     $("log-source").replaceChildren(...meta.logs.map((s) => new Option(s, s)));
     if (meta.logs.includes(current)) $("log-source").value = current;
-    const key = JSON.stringify([meta.workers, meta.next_worker, meta.results, meta.commands.length]);
+    const key = JSON.stringify([meta.workers, meta.next_worker, meta.results, meta.commands.length,
+      (meta.coordinators || []).map((n) => [n.name, n.up])]);
     if (key !== metaKey) { metaKey = key; renderCommands(); }
     if (first) {
-      chooseLog(meta.logs.includes("coordinator") ? "coordinator" : meta.logs[0]);
+      chooseLog(meta.logs.includes("coordinator-1") ? "coordinator-1" : meta.logs[0]);
       const run = await getJSON("/api/run");
       if (run.id) followRun(run);
     }
@@ -572,6 +716,7 @@ async function loadMeta(first) {
 
 async function tick() {
   if (meta?.warning) { showOffline(); return; }
+  refreshCoordinators();
   await Promise.all([refreshWorkers(), refreshTournaments(), refreshAttempts()]);
   const ok = !document.querySelector(".error");
   $("dot").classList.toggle("off", !ok);
