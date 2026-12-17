@@ -2,9 +2,7 @@
 
 Este documento describe la arquitectura del sistema sin Ray: sus nodos, procesos,
 comunicación, garantías y comportamiento ante fallos. Sigue la plantilla del
-informe de arquitectura de la asignatura. Los nombres técnicos en inglés
-(*log*, *term*, *leader*, *quorum*) se mantienen cuando son el término habitual.
-
+informe de arquitectura de la asignatura.
 ---
 
 ## 0. Resumen
@@ -76,13 +74,13 @@ cualquier coordinador (ver 2.3).
 
 | Garantía | Qué observa el cliente | Sección que la sostiene |
 | --- | --- | --- |
-| Lo confirmado es durable | Una respuesta 201, 202 o 200 significa que la operación está en disco de al menos 3 de los 5 coordinadores. Sobrevive a la caída de dos componentes cualesquiera. | 3.4, 3.5 |
-| Repetir es seguro | Repetir un registro o una creación con la misma clave devuelve el mismo recurso, aunque haya cambiado el líder. La misma clave con otro contenido da 409. | 3.5 |
-| Un resultado por partida | Cada partida tiene a lo sumo un resultado aceptado, y solo del intento vigente. Un resultado de un intento anterior queda descartado y registrado. | 3.5, 3.9 |
-| El fallo de infraestructura no es derrota | Si un worker cae, se aísla, se congela o vence un plazo, la partida se repite. Ningún bot pierde por ello. | 3.8, 3.9 |
-| El torneo avanza con resultados aceptados | El cuadro o la clasificación se calculan solo con resultados aceptados, según el formato. | 3.5 |
-| Cancelar es definitivo | Tras cancelar, no se emite ni se acepta nada de ese torneo. | 3.5, 3.7 |
-| Los eventos no se pierden | Cada torneo tiene eventos numerados sin huecos. Se entregan al menos una vez; lo recibido por el cliente sigue en el historial. | 3.2, 3.5 |
+| Lo confirmado es durable | Una respuesta 201, 202 o 200 significa que la operación está en disco de al menos 3 de los 5 coordinadores. Sobrevive a la caída de dos componentes cualesquiera. | 3.2, 3.4 |
+| Repetir es seguro | Repetir un registro o una creación con la misma clave devuelve el mismo recurso, aunque haya cambiado el líder. La misma clave con otro contenido da 409. | 3.3 |
+| Un resultado por partida | Cada partida tiene a lo sumo un resultado aceptado, y solo del intento vigente. Un resultado de un intento anterior queda descartado y registrado. | 3.3, 3.6 |
+| El fallo de infraestructura no es derrota | Si un worker cae, se aísla, se congela o vence un plazo, la partida se repite. Ningún bot pierde por ello. | 3.6, 3.7, 3.9 |
+| El torneo avanza con resultados aceptados | El cuadro o la clasificación se calculan solo con resultados aceptados, según el formato. | 3.3 |
+| Cancelar es definitivo | Tras cancelar, no se emite ni se acepta nada de ese torneo. | 3.3, 3.6 |
+| Los eventos no se pierden | Cada torneo tiene eventos numerados sin huecos. Se entregan al menos una vez; lo recibido por el cliente sigue en el historial. | 3.1, 3.3 |
 | Lecturas actualizadas | Una lectura devuelve al menos todas las escrituras confirmadas antes de empezar (ver 1.4). | 3.1, 3.2 |
 
 ### 1.4 Modelo de consistencia
@@ -99,19 +97,6 @@ cualquier coordinador (ver 2.3).
 - **Partidas:** un resultado aceptado por partida. No se garantiza una única
   ejecución física del bot: una partida puede jugarse más de una vez, pero solo
   un resultado cuenta.
-
-### 1.5 Límites declarados
-
-- **Disponibilidad:** tras la caída del líder hay un intervalo de segundos en el
-  que escrituras y lecturas responden 503 con indicación de reintentar.
-- **Capacidad:** con 16 torneos en curso, crear otro responde 429 y no guarda
-  nada.
-- **Bloqueo:** un torneo queda bloqueado si una partida agota sus intentos (1 +
-  3) o si no hay capacidad durante un tiempo largo (anexo A).
-- **Fuera de alcance:**
-  - rendimiento medido;
-  - aislamiento frente a bots maliciosos: los límites son de recursos, no un entorno cerrado;
-  - pérdida permanente del disco de un coordinador: ese nodo no vuelve al grupo.
 
 ---
 
@@ -218,9 +203,7 @@ salvo el de árbitro-bot.
 
 - **Clientes.** No se autentican en este diseño. Cualquiera con acceso a la red
   puede registrar bots y crear torneos. Los límites son de tamaño (1 MiB por
-  bot), de cantidad (16 torneos en curso) y de tiempo de ejecución. **Limitación
-  declarada:** un cliente malicioso puede llenar el sistema hasta el límite de
-  torneos.
+  bot), de cantidad (16 torneos en curso) y de tiempo de ejecución. 
 - **Coordinadores.** Confían entre sí. El token de coordinadores autentica sus
   mensajes internos y rechaza peticiones de fuera del grupo.
 - **Workers.** Tienen un token de workers para hablar con el líder. Un worker
@@ -240,9 +223,6 @@ Un coordinador aislado en minoría deja de ser líder si lo era, no confirma nad
 y responde 503. Cuando se repara la red, adopta el término mayor y reemplaza sus
 entradas no confirmadas. Un worker aislado de su líder deja de recibir trabajo
 nuevo; si el intento que jugaba vence su plazo, se repite en otro worker.
-
-El coste es el 503 durante la elección y la pérdida de disponibilidad de una
-partida en la parte aislada.
 
 ---
 
@@ -534,8 +514,9 @@ salidas, estado, dependencias, protocolo, cómo decide, por qué y ante fallos.
   - **Entregas:** repite la entrega de cada resultado hasta recibir el acuse.
   - **Retirada:** al recibir la señal de parada deja de aceptar trabajo, termina
     la partida en curso, entrega sus resultados y sale.
-  - **Presentarse de nuevo:** mata sus partidas, entrega lo que tenga (quedará
-    descartado) y vuelve con una encarnación nueva.
+  - **Presentarse de nuevo:** mata sus partidas, abandona sin entregarlos los
+    resultados que tuviera pendientes (no se aceptarían) y vuelve con una
+    encarnación nueva.
 - **Por qué:** el worker solo conoce a los coordinadores; un cambio de líder le
   cuesta como mucho una petición fallida. Sin estado durable, se puede añadir o
   quitar en cualquier momento.
@@ -595,6 +576,7 @@ sequenceDiagram
     C1-->>Cl: 202
     C3->>Ot: emitir intento X (121)
     C3-->>W2: trabajo X (term 7)
+    C3->>Ot: intento entregado (122)
     W2->>C3: descarga A y B
     W2->>C3: resultado de X
     C3->>Ot: informar resultado (123)
@@ -607,9 +589,10 @@ sequenceDiagram
 2. **C1 → C3.** C1 es seguidor. Conoce al líder por sus latidos y reenvía la
    petición sin cambios.
 3. **C3 crea la orden.** Comprueba que A y B existen, que el formato es válido y
-   que hay capacidad. Genera la orden «crear torneo» con K, un identificador T
-   nuevo y la hora. La añade a su log en el índice 120, en el *term* 7, la
-   escribe en disco y la envía a los demás.
+   que hay capacidad. Genera la orden «crear torneo» con K, el identificador T y
+   la hora. T es el que envía el cliente o, si no envía ninguno, uno derivado de
+   K: repetir la petición con K da siempre el mismo T. La añade a su log en el
+   índice 120, en el *term* 7, la escribe en disco y la envía a los demás.
 4. **Confirmación.** C1, C2, C4 y C5 la escriben en disco y responden. Con tres
    copias, C3 la confirma (índice 120) y lo anuncia en su siguiente latido.
 5. **Aplicación en los cinco.** Cada coordinador, en una transacción, crea T, la
@@ -630,9 +613,11 @@ sequenceDiagram
    en W2. Propone «emitir intento X» (generación 1). La orden se confirma en el
    índice 121 y se aplica en los cinco, con el evento «intento emitido».
 10. **C3 asigna y entrega el trabajo.** Anota en su memoria que X es de W2 (con su
-    encarnación) y propone «intento entregado» (índice 122, con el worker en el
-    evento). Responde a la espera abierta de W2 con X, el *term* 7 y los hashes de
-    A y B.
+    encarnación) y responde a la espera abierta de W2 con X, el *term* 7 y los
+    hashes de A y B. A la vez propone «intento entregado» (índice 122, con el
+    worker en el evento). Esa orden solo deja constancia de a qué worker fue X; la
+    entrega no espera a que se confirme. Si C3 cae antes, el líder siguiente da X
+    por perdido, como cualquier intento en curso.
 11. **W2 acepta.** Comprueba que el *term* 7 no es menor que el mayor visto (*fencing*).
 12. **W2 descarga los bots.** Los pide a C3 y verifica su SHA-256.
 13. **W2 confirma.** Su siguiente espera declara X en curso. Si no lo declarase en
@@ -734,8 +719,9 @@ y el cliente tiene abierto el flujo de eventos a través de C1.
    por las de C4, y recibe lo que le falta.
 10. **W2 vuelve.** Arranca con una encarnación nueva y se presenta a C4. Si solo
     hubiera estado aislado y volviera con su encarnación antigua, C4 le ordenaría
-    presentarse de nuevo; su resultado tardío de X quedaría descartado, porque X ya
-    no es el intento vigente.
+    presentarse de nuevo y W2 abandonaría X sin entregar su resultado. Si llegara a
+    entregarlo antes de recibir esa orden, quedaría descartado, porque X ya no es
+    el intento vigente.
 
 **Lo que observa el cliente:** un corte del flujo y unos segundos de 503; después,
 los eventos «intento perdido», «intento emitido», «intento entregado» y «resultado

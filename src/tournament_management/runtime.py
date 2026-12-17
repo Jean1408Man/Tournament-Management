@@ -100,15 +100,6 @@ def application_services(
 
 
 class Leadership:
-    """Vigilante: el bucle del coordinador vive solo en el líder.
-
-    Al ver este nodo líder y listo en un término, arranca un backend local nuevo y
-    un coordinador; arrancar hace la recuperación, que da por perdidos los
-    intentos en curso del mandato anterior. Al dejar de ser líder o cambiar de
-    término, los cierra y cancela sus partidas. Un líder cuyo bucle sigue caído
-    pasado un plazo de elección termina el proceso, para que otro lo relevo.
-    """
-
     def __init__(
         self,
         raft: RaftNode,
