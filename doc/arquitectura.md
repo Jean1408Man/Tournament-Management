@@ -187,17 +187,8 @@ salvo el de árbitro-bot.
 
 ### 2.5 Decisiones de diseño
 
-| Requisito | Alternativas consideradas | Diseño elegido | Razón y compromiso |
-| --- | --- | --- | --- |
-| Estado replicado | Replicación de PostgreSQL (primary/standby); actor de Ray; consenso propio sobre log | Consenso propio (Raft) sobre una base local por coordinador | El log replicado es el mecanismo central y debe poder inspeccionarse. Coste: una ronda con la mayoría por escritura |
-| Consistencia de lecturas | Lecturas locales de seguidores; lecturas del líder sin comprobar liderazgo | Lectura del líder tras confirmar liderazgo con la mayoría | Evita leer estado viejo tras una partición. Coste: latencia de una ronda |
-| Descubrimiento | Registro dinámico; gossip; DHT | Lista fija en configuración | El grupo es pequeño y fijo; no hace falta descubrimiento dinámico |
-| Detección de fallos | Detector por fases; aviso del runtime | Latidos con sospecha y pérdida por tiempo | Detección propia y más rápida; cubre workers congelados |
-| Planificación | Scheduler general; colas de trabajo | Un planificador en el líder | Sin carreras entre comprobar un hueco y ocuparlo. Coste: el líder es el cuello de botella |
-| Reintentos | Sin reintentos; reintento del runtime | Reintento del planificador con generación mayor | Se garantiza un resultado aceptado por partida, no una ejecución física |
-| Identidad de intentos | Contador global; identificador aleatorio | Partida + generación + encarnación del worker | Permite descartar resultados tardíos sin ambigüedad |
-| Código de bots | Servicio de artefactos aparte; sistema de ficheros compartido | Bytes dentro del log, guardados en la base de cada coordinador | Todos tienen los bytes sin almacén adicional. Coste: el log es más grande |
-| Límite de carga | Sin límite; cola sin fin | 16 torneos en curso (429); 64 intentos simultáneos | Backpressure explícito: nada se acepta sin capacidad |
+Las decisiones de arquitectura, con las alternativas consideradas, la razón de
+cada una y los mecanismos omitidos, están en [decisiones.md](decisiones.md).
 
 ### 2.6 Modelo de confianza y seguridad
 

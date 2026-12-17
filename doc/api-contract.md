@@ -1,4 +1,4 @@
-# Contrato HTTP (v1, versión 1.1.0)
+# Contrato HTTP (v1, versión 1.2.0)
 
 La API pública vive bajo `/api/v1`. Su forma exacta está en
 [`contracts/openapi-v1.json`](../contracts/openapi-v1.json), que una prueba
@@ -10,6 +10,9 @@ El código de cada ruta está en `src/tournament_management/`: `api/routes.py`
 monta todas bajo `/api/v1`; `competitors/api.py`, `tournaments/api.py`,
 `events/api.py` y `execution/api.py` declaran las suyas; `api/health.py` las de
 salud.
+
+Cualquier coordinador atiende la API: un seguidor reenvía la petición al líder
+y devuelve su respuesta.
 
 ## Endpoints
 
@@ -25,7 +28,8 @@ salud.
   2. Comprueba que es UTF-8 y Python válido, sin ejecutarlo.
   3. Guarda los bytes por su SHA-256 y registra el bot con el protocolo
      `nim-jsonl` v1 y el runtime `python3.12`.
-  4. Todo queda en PostgreSQL antes de responder.
+  4. Responde cuando el registro está confirmado en la mayoría de los
+     coordinadores.
 - **Respuesta 201:** `competitor_id`, `name` y `artifact` (`artifact_hash`,
   `size_bytes`, `protocol`, `protocol_version`, `runtime`), con `Location`.
 - **Repetir:** la misma clave con el mismo contenido devuelve el mismo bot; con
@@ -58,7 +62,7 @@ salud.
 - **Qué hace:**
   1. Resuelve el hash de cada bot desde el registro; el cliente no envía código.
   2. Guarda el torneo, sus participantes y las partidas ya listas para jugar.
-  3. Responde después del commit.
+  3. Responde cuando está confirmado en la mayoría de los coordinadores.
   4. El coordinador empieza a jugarlo en cuanto hay huecos libres.
 - **Respuesta 202:** `tournament_id`, `status_url` y `events_url`, con
   `Location`. El 202 significa que el torneo ya es durable, no que esté jugado.
@@ -70,7 +74,7 @@ salud.
 
 ### `GET /api/v1/tournaments/{tournament_id}` — estado de un torneo
 
-- **Qué hace:** lee el torneo de PostgreSQL y calcula su situación.
+- **Qué hace:** el líder lee el torneo y calcula su situación.
 - **Respuesta 200:**
   - `state`: `created`, `running`, `completed`, `blocked` o `cancelled`;
   - `format` y `competitor_ids`;
@@ -100,8 +104,8 @@ salud.
 ### `POST /api/v1/tournaments/{tournament_id}/cancel` — cancelar un torneo
 
 - **Qué hace:**
-  1. Confirma primero la cancelación en PostgreSQL: lo pendiente pasa a
-     `cancelled`.
+  1. Confirma primero la cancelación en la mayoría de los coordinadores: lo
+     pendiente pasa a `cancelled`.
   2. Después pide parar los intentos en curso.
   3. Desde ese momento no se lanza ni se acepta nada; un resultado que llegue
      tarde queda `result.discarded`.
@@ -120,21 +124,24 @@ salud.
   conexión manual) se entregan solo los posteriores. No se pueden combinar.
 - **Ritmo:** envía un comentario de mantenimiento cada 15 s y `retry: 1000`.
   Cierra el flujo cuando el torneo ha terminado y ya entregó todo su historial.
-- **Fallos:** si el almacenamiento falla a mitad, envía `event: stream.error` y
-  cierra; el cliente reconecta con su último ID. Puede repetirse el último
+- **Fallos:** si el almacenamiento falla a mitad, o el coordinador deja de ser
+  líder o cae (`{"code":"leader_changed"}`), envía `event: stream.error` y
+  cierra; el cliente reconecta con su último ID en cualquier coordinador. Puede repetirse el último
   evento: el consumidor debe tolerarlo.
 - **Errores:** 400 si el cursor es de otro torneo o está mal formado; 409 si es
   posterior al último confirmado; 404 si el torneo no existe.
 
 ### `GET /api/v1/workers` — workers del clúster
 
-- **Qué hace:** devuelve los workers que ve el coordinador, según su membresía
-  propia. Nunca expone identificadores internos de Ray.
+- **Qué hace:** devuelve, desde cualquier coordinador, los workers que se han
+  presentado al líder.
 - **Respuesta 200:** por worker:
   - `worker_id`: el nombre del contenedor o proceso;
-  - `status`: `available`, `suspected` o `lost`;
-  - `capacity`: cuántas partidas puede jugar a la vez;
-  - `running_attempts`: cuántas juega ahora.
+  - `status`: `available`, `suspected` (3 s sin señal, `TM_WORKER_SUSPECT_MS`;
+    no recibe trabajo nuevo) o `lost` (10 s sin señal, `TM_WORKER_LOST_MS`);
+  - `capacity`: sus huecos; un worker que se retira baja a lo que aún está
+    terminando;
+  - `running_attempts`: las partidas que tiene asignadas.
 
 ### `GET /health` y `GET /ready` (fuera de `/api/v1`)
 
@@ -142,7 +149,10 @@ salud.
 - **`/ready`:** comprueba, para ese nodo, que el disco es escribible, que
   PostgreSQL tiene las migraciones, que el coordinador está operativo (solo en
   el líder) y la salud de Raft (`consensus`). Da 200 si todo está bien y 503 si
-  falla algo, con el detalle en `checks` (ver "Versión 1.2.0").
+  falla algo, con el detalle en `checks`. Cada nodo responde por su propio
+  estado: `consensus` es `ready` salvo si su nodo Raft espera para unirse al
+  grupo o no consigue aplicar una entrada confirmada; en un seguidor,
+  `execution` está `ready`.
 
 ## Reglas comunes
 
@@ -155,44 +165,10 @@ salud.
 - Los campos desconocidos y las conversiones implícitas de tipos se rechazan (422).
 - Errores con la forma `{"error":{"code":"…","message":"…"}}`; los códigos y su
   significado están en [semantics.md](semantics.md#errores).
-- 503: la base, el almacén de bots o la ejecución no están disponibles.
+- 503: sin líder, sin confirmar a tiempo, o la base, el almacén de bots o la
+  ejecución no disponibles. Siempre con `Retry-After: 1`; el cliente repite con
+  la misma `Idempotency-Key`, en ese coordinador o en otro.
 
-`/internal/artifacts/{hash}`, que usan los workers para descargar los bots con
-un token, no forma parte del contrato.
-
-## Versión 1.2.0 (Fase 2)
-
-Solo añade cosas a la 1.1.0; nada de lo anterior cambia de forma.
-
-- **`Retry-After` en todo 503,** en segundos. Hoy solo lo lleva el 429.
-- **Sin líder o sin confirmar a tiempo,** cualquier coordinador responde 503:
-  - con `storage_unavailable` en general;
-  - con `execution_unavailable` al crear un torneo en un líder cuyo bucle del
-    coordinador aún no arrancó.
-  - El cliente repite con la misma `Idempotency-Key`, en ese coordinador o en
-    otro.
-- **`stream.error` con un motivo nuevo:** `{"code":"leader_changed"}`, cuando el
-  coordinador que servía el flujo deja de ser líder o cae a mitad. El cliente
-  reconecta con su último ID en cualquier coordinador.
-- **`/ready` por nodo:** cada coordinador responde por su propio estado y no por
-  si el grupo tiene líder. `checks` gana la clave `consensus`, que es `ready`
-  salvo cuando su nodo Raft espera para unirse al grupo o no consigue aplicar
-  una entrada confirmada. En un seguidor, `execution` está `ready`, porque el
-  bucle del coordinador solo trabaja en el líder.
-- **`attempt.lost` con un motivo nuevo:** `leader_changed`, cuando el
-  coordinador que pasa a ser líder da por perdidas las partidas que estaban en
-  curso con el anterior.
-- **`/workers`** responde, desde cualquier coordinador, lo que ve el líder.
-- **Workers propios (etapa 3).** Sin cambios de forma; cambia lo que significan:
-  - `/workers` lista los workers que se han presentado al líder. `suspected`
-    es "3 s sin señal" y `lost` es "10 s sin señal" (configurables:
-    `TM_WORKER_SUSPECT_MS`, `TM_WORKER_LOST_MS`). Un worker `suspected` no recibe
-    trabajo nuevo.
-  - Un worker que se retira (señal de parada) sigue `available` hasta irse; su
-    `capacity` baja a lo que aún está terminando, así que no ofrece huecos.
-  - `capacity` es el número de huecos del worker, y `running_attempts` las
-    partidas que tiene asignadas.
-  - **Motivos nuevos** en `outcome.reason` de un intento fallido (se reintenta
-    como cualquier fallo de infraestructura, sin derrota de ningún bot):
-    `worker_lost` (el worker dejó de dar señal o se reinició) y
-    `attempt_not_declared` (el líder le entregó el intento y no lo declaró).
+Las rutas `/internal/…` (descarga de bots, espera de trabajo y entrega de
+resultados de los workers, y mensajes de Raft entre coordinadores) usan tokens
+propios y no forman parte del contrato.

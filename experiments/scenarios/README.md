@@ -125,4 +125,4 @@ persistencia disponible y presupuesto de reintentos. Una partida puede quedar
 bloqueada si esas condiciones no se cumplen.
 Las duraciones y la cantidad de workers son parámetros de cada experimento,
 no garantías del contrato. Los resultados observados están en
-[la campaña](../../doc/campaign/resultados.md).
+[la campaña](../../doc/campaign-fase1/resultados.md).

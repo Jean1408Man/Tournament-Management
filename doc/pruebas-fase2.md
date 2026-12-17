@@ -1,7 +1,7 @@
 # Pruebas de la Fase 2: verificación del diseño
 
 Este documento recoge **qué se probó, cómo se ejecuta y qué se observó** al verificar el
-diseño (`doc/design.md`) sobre el clúster real: 5 coordinadores con su PostgreSQL local y
+diseño ([arquitectura.md](arquitectura.md)) sobre el clúster real: 5 coordinadores con su PostgreSQL local y
 4 workers, en contenedores Docker de un mismo equipo.
 
 Las ejecuciones son del 16-12-2026. La evidencia de cada una queda en

@@ -2,7 +2,7 @@
 
 Guía de diagnóstico y recuperación. Para el primer arranque, sigue
 [ARRANQUE.md](ARRANQUE.md). El diseño y sus razones están en
-[doc/design.md](../doc/design.md).
+[doc/arquitectura.md](../doc/arquitectura.md).
 
 ## Qué corre y con qué límites
 

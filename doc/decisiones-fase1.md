@@ -1,4 +1,7 @@
-# Decisiones de arquitectura
+# Decisiones de arquitectura de la Fase 1
+
+Decisiones de la Fase 1, con Ray. Las de la Fase 2 están en
+[decisiones.md](decisiones.md).
 
 Las seis decisiones que más pesan en el diseño. De cada una: el problema, lo que
 se decidió, por qué y qué implica.
@@ -35,7 +38,7 @@ necesita:
    proceso o su nodo. Ray puede reiniciarlo (`max_restarts`), pero vuelve a
    ejecutar el constructor y el actor arranca vacío, salvo que la aplicación
    guarde sus propias copias. En la
-   [pérdida del head](campaign/resultados.md#pérdida-del-head) la recuperación
+   [pérdida del head](campaign-fase1/resultados.md#pérdida-del-head) la recuperación
    reinicia los workers y el coordinador: con el estado en un actor se habría
    perdido; con PostgreSQL el torneo terminó con un resultado por partida.
 2. **Atomicidad.** Si un método del actor cambia varios atributos y falla a
@@ -175,7 +178,7 @@ trabajo que no se puede atender.
 - El contrato pasó a la versión 1.1.0 (respuesta 429).
 - El ritmo queda limitado por la CPU de ese hilo: con partidas muy cortas (Nim),
   aceptar resultados lo saturaba (ver
-  [campaña, carga](campaign/resultados.md#carga-concurrente-y-saturación)).
+  [campaña, carga](campaign-fase1/resultados.md#carga-concurrente-y-saturación)).
 
 ## D6 — Evidencia del cliente y `tm verify` como verificador independiente
 

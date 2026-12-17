@@ -4,7 +4,7 @@ Plataforma distribuida para ejecutar torneos de bots de Nim. Un grupo de 3 o 5
 coordinadores replica el estado con Raft (cada uno con su PostgreSQL local) y
 reparte las partidas entre workers propios. Si un worker o el líder cae, la
 partida se repite en otro sin perder ni duplicar resultados. Diseño completo:
-[doc/design.md](doc/design.md).
+[doc/arquitectura.md](doc/arquitectura.md).
 
 Este README es el camino completo para alguien nuevo: arrancar el clúster,
 abrir el panel web y jugar un torneo.
@@ -138,7 +138,6 @@ detalles de cada botón, consulta [ui/README.md](ui/README.md).
    se descarta. Cada partida termina con **un único resultado**.
 4. Todo esto queda en el historial de eventos del torneo, en PostgreSQL.
 
-Por qué funciona y qué se pierde con cada nodo: [docs/architecture.md](docs/architecture.md).
 Qué promete cada respuesta: [doc/semantics.md](doc/semantics.md).
 
 ## 5. Parar
@@ -160,8 +159,12 @@ Los datos se conservan hasta el próximo arranque.
 
 ## Dónde seguir
 
-- [doc/decisiones.md](doc/decisiones.md): las seis decisiones de diseño que más pesan.
-- [doc/campaign/ejecutar.md](doc/campaign/ejecutar.md) y [doc/campaign/resultados.md](doc/campaign/resultados.md): cómo ejecutar la campaña de fallos y carga, y sus resultados.
+- [doc/arquitectura.md](doc/arquitectura.md): diseño del sistema distribuido (servicio, arquitectura, componentes, operación de extremo a extremo y fallos).
+- [doc/decisiones.md](doc/decisiones.md): decisiones de arquitectura de la Fase 2 y mecanismos omitidos.
+- [doc/infraestructura.md](doc/infraestructura.md): infraestructura externa y librerías.
+- [doc/pruebas-fase2.md](doc/pruebas-fase2.md): pruebas de la Fase 2.
+- [doc/api-contract.md](doc/api-contract.md): contrato HTTP.
+- [doc/decisiones-fase1.md](doc/decisiones-fase1.md), [doc/mapa-middleware.md](doc/mapa-middleware.md) y [doc/campaign-fase1/](doc/campaign-fase1/resultados.md): decisiones, mapa del middleware y campaña de fallos y carga de la Fase 1, con Ray.
 - [deploy/README.md](deploy/README.md) y [deploy/OPERATIONS.md](deploy/OPERATIONS.md): despliegue y operación.
 - [ui/README.md](ui/README.md): panel web para ver workers, torneos, partidas, eventos y logs, y lanzar escenarios.
 
