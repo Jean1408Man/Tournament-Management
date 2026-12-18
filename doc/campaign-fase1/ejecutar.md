@@ -1,5 +1,9 @@
 # Campaña: cómo ejecutarla y cómo crear escenarios
 
+> **Fase 1.** Las partes que usan Ray (`TM_BACKEND=ray`, el head y sus
+> escenarios) ya no se pueden ejecutar. Los escenarios actuales están en
+> [experiments/scenarios/README.md](../../experiments/scenarios/README.md).
+
 La campaña pone a prueba el clúster real con fallos provocados y con carga. Cada
 escenario es un script de `experiments/scenarios/`: provoca una situación,
 comprueba lo que debe pasar, guarda la evidencia y termina con código 0 si todo

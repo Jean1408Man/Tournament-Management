@@ -7,8 +7,8 @@ modo solos (`TM_SCENARIO_MODE=docker|local` lo fuerza).
 
 ## Los escenarios
 
-Los de la Fase 1 que mataban o aislaban workers de Ray se retiraron con Ray
-(etapa 1 de la Fase 2); sus resultados siguen en la campaña guardada.
+Los de la Fase 1 que mataban o aislaban workers de Ray se retiraron con Ray;
+sus resultados siguen en la campaña guardada.
 
 - **`coordinator-restart.sh` — caída del coordinador que juega.** Con partidas en
   curso mata al líder de Raft (en local, al único coordinador) y lo arranca de

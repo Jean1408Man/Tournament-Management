@@ -255,7 +255,7 @@ elige su torneo (empieza por `scn-`) para ver los eventos.
 - **coordinators** (`leader-and-follower`, `two-followers`): con 5 coordinadores,
   matan dos a la vez con intentos en curso. El torneo termina igual y los caídos
   vuelven y se ponen al día.
-- **raft-etapa2**: la comprobación de la fase de Raft (elecciones, reenvío, catch-up).
+- **raft-etapa2**: fallos reales de Raft (elecciones, reenvío, catch-up).
 
 Qué hace cada uno por dentro: `experiments/scenarios/README.md`.
 
