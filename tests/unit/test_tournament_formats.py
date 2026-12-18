@@ -2,8 +2,6 @@ from itertools import combinations
 
 import pytest
 
-from tournament_management.shared.messages import AttemptOutcome, OutcomeKind
-from tournament_management.simulation.tournament_service import Competitor, run_tournament
 from tournament_management.tournaments.formats.elimination import Elimination
 from tournament_management.tournaments.formats.round_robin import RoundRobin
 
@@ -65,43 +63,14 @@ def test_round_robin_cycle_tie_uses_registration_order():
     assert tournament.standings == (("a", 1), ("b", 1), ("c", 1))
 
 
-def test_application_blocks_infrastructure_result():
-    def execute(attempt, pairing):
-        return AttemptOutcome(
-            match_id=pairing.match_id, attempt_id=attempt.attempt_id,
-            generation=1, worker_id="local", kind=OutcomeKind.INFRASTRUCTURE_FAILURE,
-            winner_id="", reason="worker lost",
-        )
-
-    report = run_tournament(
-        "t", "round_robin", tuple(Competitor(p, "a" * 64) for p in ("a", "b", "c")),
-        (1, 2), 0, 42, (100, 1000, 10_000_000, 65536), execute,
-    )
-    assert report["status"] == "blocked"
-    assert report["played"] == 1
-
-
-@pytest.mark.parametrize("format_name,expected", [("elimination", 15), ("round_robin", 120)])
-def test_application_simulates_sixteen_healthy_competitors(format_name, expected):
+@pytest.mark.parametrize("format_class,expected", [(Elimination, 15), (RoundRobin, 120)])
+def test_sixteen_competitors_play_each_match_once(format_class, expected):
+    tournament = format_class(tuple(f"p{i}" for i in range(16)))
     seen = set()
-
-    def execute(attempt, pairing):
-        assert pairing.match_id not in seen
-        seen.add(pairing.match_id)
-        assert attempt.match.competitor_ids == pairing.competitors
-        return AttemptOutcome(
-            match_id=pairing.match_id, attempt_id=attempt.attempt_id,
-            generation=attempt.generation, worker_id="local", kind=OutcomeKind.COMPLETED,
-            winner_id=pairing.competitors[0], reason="last_move",
-        )
-
-    report = run_tournament(
-        "t", format_name, tuple(Competitor(f"p{i}", "a" * 64) for i in range(16)),
-        (1, 2), 0, 42, (100, 1000, 10_000_000, 65536), execute,
-    )
-    assert report["status"] == "completed"
-    assert report["played"] == expected
-    if format_name == "elimination":
-        assert report["champion"] == "p0"
-    else:
-        assert len(report["standings"]) == 16
+    while tournament.status == "running":
+        for pairing in tournament.pending():
+            assert pairing.match_id not in seen
+            seen.add(pairing.match_id)
+            tournament.record(pairing.match_id, pairing.competitors[0])
+    assert tournament.status == "completed"
+    assert len(seen) == expected

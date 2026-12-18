@@ -10,6 +10,6 @@ build() {  # etapa del Dockerfile, etiqueta
     --build-arg "TM_REVISION=$revision" --tag "$2" "$TM_PROJECT_DIR"
   docker image inspect --format "Imagen $1 construida: {{.Id}}" "$2"
 }
-# Head y workers sin PostgreSQL; el coordinador con su base local (L2).
-build worker "$TM_IMAGE"
+# El worker no lleva PostgreSQL; el coordinador sí, con su base local (L2).
+build worker "$TM_WORKER_IMAGE"
 build coordinator "$TM_COORDINATOR_IMAGE"

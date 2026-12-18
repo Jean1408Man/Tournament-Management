@@ -1,9 +1,10 @@
 # Tournament Management
 
-Plataforma distribuida para ejecutar torneos de bots de Nim. Un coordinador
-guarda el estado en su PostgreSQL local y reparte las partidas entre varios workers; en
-esta Fase 1 los workers se coordinan con Ray. Si un worker falla, la partida se
-repite en otro sin perder ni duplicar resultados.
+Plataforma distribuida para ejecutar torneos de bots de Nim. Un grupo de 3 o 5
+coordinadores replica el estado con Raft (cada uno con su PostgreSQL local) y
+reparte las partidas entre workers propios. Si un worker o el líder cae, la
+partida se repite en otro sin perder ni duplicar resultados. Diseño completo:
+[doc/arquitectura.md](doc/arquitectura.md).
 
 Este README es el camino completo para alguien nuevo: arrancar el clúster,
 abrir el panel web y jugar un torneo.
@@ -32,7 +33,8 @@ inicia Docker si está detenido y usa una cuenta con permiso para ejecutarlo.
 
 La configuración por defecto sirve tal cual. La base de datos no necesita
 contraseña: vive dentro del coordinador y solo atiende por su socket, sin
-puerto de red. Para cambiar alguna opción (por ejemplo `TM_WORKERS`), copia la
+puerto de red. Para cambiar alguna opción (por ejemplo `TM_WORKERS` o
+`TM_COORDINATOR_COUNT`), copia la
 plantilla y edítala con cualquier editor, por ejemplo `nano .env`; el script de
 arranque lee este archivo:
 
@@ -44,19 +46,21 @@ En la ruta sin Docker, el clúster local crea su propia base de datos.
 
 ## 2. Arrancar el sistema
 
-Con Docker (el head de Ray, los workers configurados y el coordinador con su
-PostgreSQL local). La construcción crea dos imágenes: la del head y los workers,
-sin PostgreSQL, y la del coordinador, con PostgreSQL 17:
+Con Docker: 3 coordinadores (o 5 con `TM_COORDINATOR_COUNT=5`), cada uno con su
+PostgreSQL local, y los workers (`TM_WORKERS`, 3 por defecto) como contenedores
+aparte. La construcción crea dos imágenes: la del worker, sin PostgreSQL, y la
+del coordinador, con PostgreSQL 17:
 
 ```bash
 bash deploy/docker/build-image.sh
 ```
 
 ```bash
-TM_BACKEND=ray bash deploy/docker/start-cluster.sh
+bash deploy/docker/start-cluster.sh
 ```
 
-Sin Docker, en Linux o desde una copia del repositorio dentro de WSL (`~/…`):
+Sin Docker, en Linux o desde una copia del repositorio dentro de WSL (`~/…`),
+con los mismos parámetros (`TM_COORDINATOR_COUNT`, `TM_WORKERS`):
 
 ```bash
 uv sync --locked --extra dev
@@ -66,15 +70,28 @@ uv sync --locked --extra dev
 bash deploy/local/local-cluster.sh start
 ```
 
-En los dos casos la API queda en `http://127.0.0.1:8000`. Está lista cuando esto
-responde 200:
+En los dos casos el coordinador N atiende en `http://127.0.0.1:800N`
+(8001, 8002, …); cualquiera acepta peticiones y las reenvía al líder. Está
+listo cuando esto responde 200:
 
 ```bash
-curl -i http://127.0.0.1:8000/ready
+curl -i http://127.0.0.1:8001/ready
+```
+
+Los clientes (`lib.sh`, `load.py`, el panel) aceptan la lista completa en
+`TM_API=http://127.0.0.1:8001,http://127.0.0.1:8002,...`; el script de
+arranque imprime la línea exacta. Para provocar fallos a mano:
+
+```bash
+bash deploy/docker/coordinator.sh leader        # quién es el líder
+bash deploy/docker/coordinator.sh kill 2        # SIGKILL al coordinador 2
+bash deploy/docker/coordinator.sh start 2       # vuelve y se pone al día
+bash deploy/docker/worker.sh add                # worker nuevo
+bash deploy/docker/worker.sh remove 4           # retirada ordenada
 ```
 
 Si no responde, consulta `bash deploy/docker/cluster-status.sh` y
-`docker logs tm-coordinator` en la ruta Docker; en la ruta local, consulta
+`docker logs tm-coordinator-1` en la ruta Docker; en la ruta local, consulta
 `bash deploy/local/local-cluster.sh status` y los registros en
 `~/.local/share/tournament-management/logs/`.
 
@@ -111,20 +128,22 @@ detalles de cada botón, consulta [ui/README.md](ui/README.md).
 
 ## 4. Cómo funciona la recuperación
 
-1. El worker muere con la partida en marcha; Ray lo avisa y el intento termina
-   como **fallo de infraestructura**, no como derrota de ningún bot.
+1. El worker muere con la partida en marcha; el líder deja de oírlo (sospechoso a
+   los 3 s, perdido a los 10 s) y el intento termina como **fallo de
+   infraestructura**, no como derrota de ningún bot. Si cae el líder, el nuevo
+   líder da por perdidos los intentos en curso y los repite.
 2. El coordinador emite **otro intento** de la misma partida, con una generación
    mayor, en otro worker.
 3. Solo se acepta el resultado del intento vigente: si el viejo llegara tarde,
    se descarta. Cada partida termina con **un único resultado**.
 4. Todo esto queda en el historial de eventos del torneo, en PostgreSQL.
 
-Por qué funciona y qué se pierde con cada nodo: [docs/architecture.md](docs/architecture.md).
 Qué promete cada respuesta: [doc/semantics.md](doc/semantics.md).
 
 ## 5. Parar
 
-Si arrancaste con Docker:
+Si arrancaste con Docker (`--volumes` además borra los datos, necesario para
+pasar de 3 a 5 coordinadores):
 
 ```bash
 bash deploy/docker/stop-cluster.sh
@@ -140,14 +159,18 @@ Los datos se conservan hasta el próximo arranque.
 
 ## Dónde seguir
 
-- [doc/decisiones.md](doc/decisiones.md): las seis decisiones de diseño que más pesan.
-- [doc/campaign/ejecutar.md](doc/campaign/ejecutar.md) y [doc/campaign/resultados.md](doc/campaign/resultados.md): cómo ejecutar la campaña de fallos y carga, y sus resultados.
+- [doc/arquitectura.md](doc/arquitectura.md): diseño del sistema distribuido (servicio, arquitectura, componentes, operación de extremo a extremo y fallos).
+- [doc/decisiones.md](doc/decisiones.md): decisiones de arquitectura de la Fase 2 y mecanismos omitidos.
+- [doc/infraestructura.md](doc/infraestructura.md): infraestructura externa y librerías.
+- [doc/pruebas-fase2.md](doc/pruebas-fase2.md): pruebas de la Fase 2.
+- [doc/api-contract.md](doc/api-contract.md): contrato HTTP.
+- [doc/decisiones-fase1.md](doc/decisiones-fase1.md), [doc/mapa-middleware.md](doc/mapa-middleware.md) y [doc/campaign-fase1/](doc/campaign-fase1/resultados.md): decisiones, mapa del middleware y campaña de fallos y carga de la Fase 1, con Ray.
 - [deploy/README.md](deploy/README.md) y [deploy/OPERATIONS.md](deploy/OPERATIONS.md): despliegue y operación.
 - [ui/README.md](ui/README.md): panel web para ver workers, torneos, partidas, eventos y logs, y lanzar escenarios.
 
 ## Desarrollo
 
-Python 3.12 y Ray 2.40.0, con las dependencias bloqueadas en `uv.lock`. La
+Python 3.12, con las dependencias bloqueadas en `uv.lock`. La
 configuración usa variables `TM_*` (argumentos > entorno > valores por
 defecto; `.env.example` las documenta). Pruebas y estilo:
 

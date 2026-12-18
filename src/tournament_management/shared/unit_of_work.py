@@ -1,4 +1,4 @@
-"""Contrato de la transacción que comparten los módulos; sin PostgreSQL ni Ray.
+"""Contrato de la transacción que comparten los módulos; sin PostgreSQL.
 
 Cada módulo es dueño del SQL de sus tablas y la UoW concreta (``database/``)
 reúne esos repositorios sobre una sola conexión. Solo hay una implementación

@@ -39,10 +39,10 @@ def configure_logging(level: str) -> None:
 
 
 def worker_event(event: str, *, attempt, worker_id: str, **details: object) -> None:
-    """Escribe actividad de una tarea Ray en el log visible de su nodo.
+    """Escribe actividad de un intento en el log visible de su nodo.
 
-    Ray redirige stderr de la tarea a archivos propios. El lanzador proporciona
-    una ruta al log del nodo; un fallo de observabilidad nunca altera la partida.
+    Solo escribe si el lanzador da la ruta del log (TM_WORKER_LOG_PATH); un fallo
+    de observabilidad nunca altera la partida.
     """
     path = os.environ.get("TM_WORKER_LOG_PATH")
     if not path:

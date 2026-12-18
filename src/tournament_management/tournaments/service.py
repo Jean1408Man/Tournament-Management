@@ -190,6 +190,40 @@ class PersistentTournamentService:
             work.commit()
         return True
 
+    def lose(self, tournament_id: str, *, max_retries: int, detail: str) -> bool:
+        """Da por perdido el intento en curso de cada partida; True si el torneo
+        sigue en marcha con partidas que jugar.
+
+        Cada torneo en su transacción: otro corte puede repetir el recorrido sin
+        duplicar efectos. Bloquea si alguna partida agotó sus intentos.
+        """
+        with self.work_factory() as work:
+            row = work.tournaments.lock(tournament_id)
+            if row["state"] != TournamentState.RUNNING.value:
+                # Cancelar puede ganar después de enumerar los candidatos.
+                return False
+            rows = work.matches.recovery_rows(tournament_id)
+            exhausted = False
+            for match in rows:
+                attempt_id = work.matches.lose_current(match["match_id"])
+                if attempt_id is not None:
+                    append_event(
+                        work, tournament_id, "attempt.lost", match["match_id"], attempt_id,
+                        detail=detail,
+                    )
+                # El historial confirmado consume presupuesto incluso si el
+                # proceso murió entre emitir y enviar, o entre fallo y reemplazo.
+                exhausted |= match["generation"] >= 1 + max_retries
+            if exhausted:
+                work.matches.block_pending(tournament_id)
+                work.tournaments.set_state(tournament_id, TournamentState.BLOCKED)
+                append_event(
+                    work, tournament_id, "tournament.blocked",
+                    detail="retry_budget_exhausted_on_recovery",
+                )
+            work.commit()
+        return bool(rows) and not exhausted
+
     def _event(
         self,
         work: UnitOfWork,

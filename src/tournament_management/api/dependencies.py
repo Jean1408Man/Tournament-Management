@@ -28,6 +28,16 @@ def services(request: Request) -> ApiServices:
 Services = Annotated[ApiServices, Depends(services)]
 
 
+def confirmed(request: Request, runtime: Services) -> ApiServices:
+    """Antes de leer: este nodo sigue siendo líder para la mayoría y aplicó todo lo
+    ya respondido. Sin líder o sin mayoría a tiempo, 503."""
+    request.app.state.raft.confirm_read()
+    return runtime
+
+
+ConfirmedServices = Annotated[ApiServices, Depends(confirmed)]
+
+
 def execution(runtime: Services) -> ApiServices:
     if runtime.coordinator is None or not runtime.coordinator.healthy:
         raise ApiError(503, "execution_unavailable", "La ejecución local no está disponible")

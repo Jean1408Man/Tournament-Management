@@ -2,7 +2,7 @@
 # Utilidades comunes de los escenarios de fallo.
 # Cada escenario guarda su evidencia en experiments/results/<escenario>-<fecha>/
 # y termina con código distinto de 0 si alguna comprobación falla.
-# Modo Docker (deploy/docker/start-cluster.sh con TM_BACKEND=ray) o local
+# Modo Docker (deploy/docker/start-cluster.sh) o local
 # (deploy/local/local-cluster.sh start); ver deploy/ARRANQUE.md.
 set -euo pipefail
 
@@ -10,8 +10,49 @@ TOOLS_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd -- "$TOOLS_DIR/../.." && pwd)"
 # Rutas relativas a la raíz: valen igual para Python de Windows (Git Bash) y de Linux.
 cd "$PROJECT_DIR"
-API="${TM_API:-http://127.0.0.1:8000}"
 PILES="${TM_SCENARIO_PILES:-[10,10,10]}"
+
+# Modo del clúster: Docker o local (deploy/local/local-cluster.sh).
+COORDINATOR="${TM_COORDINATOR:-tm-coordinator-1}"
+MODE="${TM_SCENARIO_MODE:-}"
+if [[ -z "$MODE" ]]; then
+  if [[ "$(docker container inspect --format '{{.State.Running}}' "$COORDINATOR" 2>/dev/null)" == true ]]; then
+    MODE=docker
+  else
+    MODE=local
+  fi
+fi
+[[ "$MODE" == docker || "$MODE" == local ]] || { echo "TM_SCENARIO_MODE debe ser docker o local" >&2; exit 2; }
+LOCAL_CLUSTER="bash deploy/local/local-cluster.sh"
+LOCAL_HOME="${TM_LOCAL_HOME:-$HOME/.local/share/tournament-management}"
+# Coordinadores del clúster: tm-coordinator-N (Docker) o coordinator-N (local).
+if [[ $MODE == docker ]]; then
+  NODES=$(docker ps -a --format '{{.Names}}' 2>/dev/null | grep -cE '^tm-coordinator-[0-9]+$' || true)
+else
+  NODES=$(ls "$LOCAL_HOME/run" 2>/dev/null | grep -cE '^coordinator-[0-9]+\.pid$' || true)
+fi
+((NODES > 0)) || NODES=${TM_COORDINATOR_COUNT:-3}
+node_name() { if [[ $MODE == docker ]]; then echo "tm-coordinator-$1"; else echo "coordinator-$1"; fi; }
+
+# Direcciones de la API separadas por comas. En Docker cada coordinador publica
+# la suya (deploy/docker/start-cluster.sh); en local hay un solo coordinador.
+if [[ $MODE == docker ]]; then
+  base="${TM_API_BASE_PORT:-8000}"
+  # Un coordinador por contenedor tm-coordinator-N en marcha (3 o 5): puerto base + N.
+  default_api=""
+  for _name in $(docker ps -a --format '{{.Names}}' 2>/dev/null | grep -E '^tm-coordinator-[0-9]+$' | sort -V); do
+    default_api+="${default_api:+,}http://127.0.0.1:$((base + ${_name##*-}))"
+  done
+  API="${TM_API:-${default_api:-http://127.0.0.1:$((base + 1))}}"
+else
+  # El coordinador N del modo local también sirve en base + N.
+  base="${TM_API_BASE_PORT:-8000}" default_api=""
+  for ((_n = 1; _n <= NODES; _n++)); do default_api+="${default_api:+,}http://127.0.0.1:$((base + _n))"; done
+  API="${TM_API:-$default_api}"
+fi
+BASE_PORT="${TM_API_BASE_PORT:-8000}"
+IFS=, read -r -a APIS <<< "$API"
+CLIENT_RETRY_S="${TM_CLIENT_RETRY_S:-30}"
 
 PY=""
 for candidate in python python3; do
@@ -32,8 +73,35 @@ scenario_start() {  # nombre
   mkdir -p "$RESULTS"
   : > "$RESULTS/resumen.txt"
   log "Escenario $1 en modo $MODE (resultados en experiments/results/$1-$STAMP)"
-  curl -sf "$API/ready" >/dev/null || { log "La API no está lista en $API"; exit 2; }
+  [[ "$(api --code /ready)" == 200 ]] || { log "Ningún coordinador está listo en $API"; exit 2; }
   "$PY" "$TOOLS_DIR/meta.py" "$RESULTS" "$MODE" "$COMMAND" || log "Aviso: meta.json incompleto"
+}
+
+# Petición a la API por la lista de direcciones: empieza por la última que
+# respondió y pasa a la siguiente si no hay conexión o recibe un 503. Repite la
+# misma petición, con la misma Idempotency-Key, hasta TM_CLIENT_RETRY_S segundos.
+# Imprime el cuerpo, o con --code solo el código HTTP (000: sin conexión).
+# Uso: api [--code] RUTA [opciones de curl]
+api() {
+  local want=body code=000 body last i k n=${#APIS[@]} deadline=$((SECONDS + CLIENT_RETRY_S))
+  if [[ "$1" == --code ]]; then want=code; shift; fi
+  body=$(mktemp)
+  while :; do
+    last=$(cat "$RESULTS/api-last.txt" 2>/dev/null || echo 0)
+    for ((k = 0; k < n; k++)); do
+      i=$(((last + k) % n))
+      code=$(curl -s -o "$body" -w '%{http_code}' --connect-timeout 3 --max-time 30 \
+        "${@:2}" "${APIS[i]}$1") || code=000
+      if [[ "$code" != 000 && "$code" != 503 ]]; then
+        [[ -z "$RESULTS" ]] || echo "$i" > "$RESULTS/api-last.txt"
+        break 2
+      fi
+    done
+    ((SECONDS < deadline)) || break
+    sleep 1
+  done
+  if [[ $want == code ]]; then echo "$code"; else cat "$body"; fi
+  rm -f "$body"
 }
 
 log() {
@@ -56,8 +124,45 @@ run_checks() {
   FAILURES=$((FAILURES + status))
 }
 
+# Guarda los logs de todos los nodos (Docker) antes de que se borre ningún contenedor:
+# el servicio de cada coordinador y cada worker, sin las líneas de acceso HTTP, que son
+# el 80 % del ruido. Los logs de PostgreSQL de cada coordinador van aparte.
+save_node_logs() {
+  [[ $MODE == docker ]] || return 0
+  local name
+  mkdir -p "$RESULTS/logs"
+  for name in $(docker ps -a --format '{{.Names}}' | grep -E '^tm-(coordinator|worker)-[0-9]+$' | sort -V); do
+    docker logs "$name" 2>&1 | grep '^{' | grep -v 'uvicorn.access' > "$RESULTS/logs/$name.log" || true
+    docker logs "$name" 2>&1 | grep -v '^{' > "$RESULTS/logs/$name.stderr.log" || true
+  done
+  local status deadline
+  for n in $(seq 1 "$NODES"); do
+    # Un coordinador recién reiniciado puede estar arrancando: se le dan hasta 60 s.
+    deadline=$((SECONDS + 60))
+    while :; do
+      status=$(curl -s --max-time 3 "http://127.0.0.1:$((BASE_PORT + n))/internal/raft/status" || true)
+      [[ -n "$status" ]] || ((SECONDS >= deadline)) && break
+      sleep 1
+    done
+    printf 'c%s %s\n' "$n" "${status:-sin respuesta}" >> "$RESULTS/raft-status-final.txt"
+  done
+}
+
+check_consensus() {  # revisión de los registros de Raft de todos los coordinadores
+  [[ $MODE == docker ]] || return 0
+  local out status
+  set +e
+  out=$("$PY" "$TOOLS_DIR/raft_check.py" "$RESULTS")
+  status=$?
+  set -e
+  printf '%s\n' "$out" | tee -a "$RESULTS/resumen.txt"
+  FAILURES=$((FAILURES + status))
+}
+
 finish() {
   wait_followers
+  save_node_logs
+  check_consensus
   verify_evidence
   if ((FAILURES)); then
     log "Resultado: $FAILURES comprobación(es) fallida(s)"
@@ -68,10 +173,10 @@ finish() {
 
 register() {  # id archivo-del-bot
   local status
-  status=$(curl -s -o /dev/null -w '%{http_code}' -H 'Content-Type: application/octet-stream' \
+  status=$(api --code "/api/v1/competitors?name=$1&filename=bot.py&competitor_id=$1" \
+    -H 'Content-Type: application/octet-stream' \
     -H "Idempotency-Key: scenario-$1-$(sha256sum "$2" | cut -c1-16)" \
-    --data-binary "@$2" \
-    "$API/api/v1/competitors?name=$1&filename=bot.py&competitor_id=$1")
+    --data-binary "@$2")
   [[ "$status" == 201 ]] || { log "No se pudo registrar $1 (HTTP $status)"; exit 2; }
 }
 
@@ -100,7 +205,7 @@ wait_followers() {  # cada cliente termina cuando su torneo es terminal; une cli
   cat "$RESULTS"/client-*.jsonl > "$RESULTS/client.jsonl"
 }
 
-state() { curl -s "$API/api/v1/tournaments/$1" | "$PY" -c 'import json,sys; print(json.load(sys.stdin)["state"])'; }
+state() { api "/api/v1/tournaments/$1" | "$PY" -c 'import json,sys; print(json.load(sys.stdin)["state"])'; }
 
 wait_terminal() {  # id segundos
   local deadline=$((SECONDS + $2)) s
@@ -114,31 +219,31 @@ wait_terminal() {  # id segundos
 
 wait_event() {  # torneo tipo segundos → imprime el evento (JSON) o nada
   "$PY" - "$API" "$1" "$2" "$3" <<'EOF'
-import json, sys, time, urllib.request
-api, tournament, kind, seconds = sys.argv[1], sys.argv[2], sys.argv[3], float(sys.argv[4])
-deadline = time.monotonic() + seconds
+import http.client, json, sys, time, urllib.request
+apis, tournament, kind = sys.argv[1].split(","), sys.argv[2], sys.argv[3]
+deadline, n = time.monotonic() + float(sys.argv[4]), 0
 while time.monotonic() < deadline:
     try:
-        with urllib.request.urlopen(f"{api}/api/v1/tournaments/{tournament}/events", timeout=2) as r:
+        url = f"{apis[n % len(apis)]}/api/v1/tournaments/{tournament}/events"
+        with urllib.request.urlopen(url, timeout=2) as r:
             for raw in r:
                 line = raw.decode()
                 if line.startswith("data:"):
                     event = json.loads(line[5:])
-                    if event["event_type"] == kind:
+                    if event.get("event_type") == kind:
                         print(json.dumps(event))
                         sys.exit(0)
-    except OSError:
-        pass  # El flujo de un torneo en curso no se cierra: se vuelve a leer.
+    except (OSError, http.client.HTTPException):
+        n += 1  # Sin conexión, 503 o flujo cortado: siguiente dirección.
+    # El flujo de un torneo en curso no se cierra: se vuelve a leer.
     time.sleep(0.2)
 EOF
 }
 
 field() { "$PY" -c "import json,sys; print(json.loads(sys.argv[1])[sys.argv[2]])" "$1" "$2"; }
 
-worker_of_event() { field "$1" detail | sed 's/^worker=//'; }
-
 sample_workers() {  # etiqueta → añade una muestra con hora a workers.log
-  printf '%s %s %s\n' "$(date +%H:%M:%S)" "$1" "$(curl -s --max-time 10 "$API/api/v1/workers")" \
+  printf '%s %s %s\n' "$(date +%H:%M:%S)" "$1" "$(api /api/v1/workers --max-time 10)" \
     >> "$RESULTS/workers.log"
 }
 
@@ -161,72 +266,39 @@ verify_evidence() {  # tm verify sobre todo lo guardado; informe en verify.json
   fi
 }
 
-# --- Acciones sobre el clúster: Docker o local (deploy/local/local-cluster.sh) ---
-# Se detecta solo: Docker si el contenedor tm-coordinator está en marcha; si no,
-# local. TM_SCENARIO_MODE=docker|local lo fuerza.
-MODE="${TM_SCENARIO_MODE:-}"
-if [[ -z "$MODE" ]]; then
-  if [[ "$(docker container inspect --format '{{.State.Running}}' tm-coordinator 2>/dev/null)" == true ]]; then
-    MODE=docker
-  else
-    MODE=local
-  fi
-fi
-[[ "$MODE" == docker || "$MODE" == local ]] || { echo "TM_SCENARIO_MODE debe ser docker o local" >&2; exit 2; }
-LOCAL_CLUSTER="bash deploy/local/local-cluster.sh"
-LOCAL_HOME="${TM_LOCAL_HOME:-$HOME/.local/share/tournament-management}"
-LOCAL_DB="postgresql:///tournament_management?host=$LOCAL_HOME/run&port=${TM_LOCAL_PG_PORT:-5433}&user=tm"
-LOCAL_PY="${TM_VENV:-${UV_PROJECT_ENVIRONMENT:-$PROJECT_DIR/.venv}}/bin/python"
-
-local_alive() { [[ -f "$LOCAL_HOME/run/$1.pid" ]] && kill -0 "$(cat "$LOCAL_HOME/run/$1.pid")" 2>/dev/null; }
-
-worker_kill() {
-  if [[ $MODE == docker ]]; then docker kill --signal KILL "$1" >/dev/null; else $LOCAL_CLUSTER kill "$1" >/dev/null; fi
+# --- Acciones sobre el coordinador: use_leader elige el líder actual ---
+# El rol sale de /internal/raft/status (sin token), publicado en cada coordinador.
+raft_role_of() {  # número → rol (vacío si no responde)
+  curl -s --max-time 2 "http://127.0.0.1:$((BASE_PORT + $1))/internal/raft/status" |
+    "$PY" -c 'import json, sys; print(json.load(sys.stdin)["role"])' 2>/dev/null || true
 }
-worker_pause() {
-  if [[ $MODE == docker ]]; then docker pause "$1" >/dev/null; else $LOCAL_CLUSTER pause "$1" >/dev/null; fi
-}
-worker_unpause() {
-  if [[ $MODE == docker ]]; then docker unpause "$1" >/dev/null; else $LOCAL_CLUSTER resume "$1" >/dev/null; fi
-}
-worker_state() {  # en marcha / detenido, para la evidencia
-  if [[ $MODE == docker ]]; then
-    docker container inspect --format '{{.State.Status}}' "$1"
-  elif local_alive "$1"; then echo running; else echo exited; fi
-}
-ray_settled() {  # Ray lista exactamente un nodo vivo por worker en marcha
-  local expected
-  if [[ $MODE == docker ]]; then
-    expected=$(docker ps --filter "label=org.tournament-management.project=tournament-management" \
-      --format '{{.Names}}' | grep -c '^tm-worker-')
-    docker exec tm-head timeout --kill-after=2 30 python -m tournament_management.cluster.ray_topology \
-      --address ray://tm-head:10001 --expected-workers "$expected" >/dev/null 2>&1
-  else
-    expected=$(ls "$LOCAL_HOME/run"/tm-worker-*.pid 2>/dev/null | wc -l)
-    "$LOCAL_PY" -m tournament_management.cluster.ray_topology \
-      --address "ray://127.0.0.1:${TM_LOCAL_RAY_CLIENT_PORT:-10001}" --expected-workers "$expected" >/dev/null 2>&1
-  fi
-}
-worker_restore() {  # vuelve a arrancar el worker y espera a verlo available con Ray asentado
-  local name="$1" deadline=$((SECONDS + 120))
-  if [[ $MODE == docker ]]; then
-    [[ "$(docker container inspect --format '{{.State.Running}}' "$name")" == true ]] ||
-      docker start "$name" >/dev/null
-  else
-    $LOCAL_CLUSTER restore "$name" >/dev/null
-  fi
-  # available no basta: tras un reinicio Ray lista ~15 s el nodo viejo y el nuevo,
-  # y un intento enviado al viejo falla con TaskUnschedulableError.
+node_number() { echo "${1##*-}"; }
+use_leader() {  # COORDINATOR pasa a ser el coordinador que es líder ahora
+  local n deadline=$((SECONDS + 30))
   while ((SECONDS < deadline)); do
-    curl -s "$API/api/v1/workers" | grep -q "\"worker_id\":\"$name\",\"status\":\"available\"" &&
-      ray_settled && return 0
-    sleep 2
+    for ((n = 1; n <= NODES; n++)); do
+      if [[ "$(raft_role_of "$n")" == leader ]]; then
+        COORDINATOR="$(node_name "$n")"
+        return 0
+      fi
+    done
+    sleep 1
   done
-  log "Aviso: $name no volvió a available con un solo nodo Ray en 120 s"
+  log "No hay líder de Raft en 30 s"; exit 2
 }
-coordinator_freeze() {  
+use_follower() {  # COORDINATOR pasa a ser un seguidor (el que tenga el número menor)
+  local n
+  for ((n = 1; n <= NODES; n++)); do
+    if [[ "$(raft_role_of "$n")" == follower ]]; then COORDINATOR="$(node_name "$n")"; return 0; fi
+  done
+  log "No hay seguidor en marcha"; exit 2
+}
+own_ready() {  # /ready del propio COORDINATOR
+  curl -sf --max-time 5 "http://127.0.0.1:$((BASE_PORT + $(node_number "$COORDINATOR")))/ready"
+}
+coordinator_freeze() {
   if [[ $MODE == docker ]]; then
-    MSYS_NO_PATHCONV=1 docker exec tm-coordinator python -c '
+    MSYS_NO_PATHCONV=1 docker exec "$COORDINATOR" python -c '
 import os, signal
 for pid in filter(str.isdigit, os.listdir("/proc")):
     try:
@@ -236,67 +308,28 @@ for pid in filter(str.isdigit, os.listdir("/proc")):
     if b"serve" in argv and any(a.endswith(b"/tm") for a in argv):
         os.kill(int(pid), signal.SIGSTOP)'
   else
-    $LOCAL_CLUSTER pause coordinator >/dev/null
+    $LOCAL_CLUSTER pause "$COORDINATOR" >/dev/null
   fi
 }
 coordinator_kill() {
-  if [[ $MODE == docker ]]; then docker kill --signal KILL tm-coordinator >/dev/null; else $LOCAL_CLUSTER kill coordinator >/dev/null; fi
+  if [[ $MODE == docker ]]; then docker kill --signal KILL "$COORDINATOR" >/dev/null; else $LOCAL_CLUSTER kill "$COORDINATOR" >/dev/null; fi
 }
 coordinator_restore() {  # arranca el coordinador y espera /ready 200; imprime los segundos
   local start=$SECONDS
-  if [[ $MODE == docker ]]; then docker start tm-coordinator >/dev/null; else $LOCAL_CLUSTER restore coordinator >/dev/null; fi
+  if [[ $MODE == docker ]]; then docker start "$COORDINATOR" >/dev/null; else $LOCAL_CLUSTER restore "$COORDINATOR" >/dev/null; fi
   while ((SECONDS - start < 180)); do
-    curl -sf --max-time 5 "$API/ready" >/dev/null && { echo $((SECONDS - start)); return 0; }
+    own_ready >/dev/null 2>&1 && { echo $((SECONDS - start)); return 0; }
     sleep 1
   done
   log "Aviso: el coordinador no quedó listo en 180 s"; echo -1
 }
-head_kill() {
-  if [[ $MODE == docker ]]; then docker kill --signal KILL tm-head >/dev/null; else $LOCAL_CLUSTER kill head >/dev/null; fi
-}
-cluster_line() {  # estado de cada componente en una línea
+db_scalar() {  # SQL sobre la base del COORDINATOR actual
   if [[ $MODE == docker ]]; then
-    docker ps -a --filter name=tm- --format '{{.Names}}:{{.State}}' | sort | tr '\n' ' '
-  else
-    local name
-    for name in head $(cd "$LOCAL_HOME/run" 2>/dev/null && ls tm-worker-*.pid 2>/dev/null | sed 's/\.pid$//') coordinator; do
-      printf '%s:%s ' "$name" "$(local_alive "$name" && echo running || echo exited)"
-    done
-  fi
-}
-coordinator_logs() {
-  if [[ $MODE == docker ]]; then docker logs --tail 60 tm-coordinator 2>&1; else tail -60 "$LOCAL_HOME/logs/coordinator.log"; fi
-}
-cluster_recover() {  # procedimiento de recuperación tras perder el head (OPERATIONS.md)
-  if [[ $MODE == docker ]]; then
-    local name
-    docker start tm-head >/dev/null
-    for name in $(docker ps -a --filter "label=org.tournament-management.project=tournament-management" \
-        --format '{{.Names}}' | grep '^tm-worker-'); do
-      docker restart "$name" >/dev/null
-    done
-    docker restart tm-coordinator >/dev/null
-  else
-    $LOCAL_CLUSTER recover >/dev/null
-  fi
-}
-db_scalar() {  
-  if [[ $MODE == docker ]]; then
-    MSYS_NO_PATHCONV=1 docker exec tm-coordinator psql -h /run/postgresql -U tm \
+    MSYS_NO_PATHCONV=1 docker exec "$COORDINATOR" psql -h /run/postgresql -U tm \
       -d tournament_management -Atc "$1"
   else
-    "$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -1)/psql" "$LOCAL_DB" -Atc "$1"
-  fi
-}
-attempt_timeout_seconds() {  # plazo real del intento: el configurado + la espera del worker
-  local code='import os; from tournament_management.config import Settings; s = Settings.load({}, os.environ); print((s.attempt_timeout_ms + s.worker_delay_ms) // 1000)'
-  if [[ $MODE == docker ]]; then docker exec tm-coordinator python -c "$code"
-  else TM_WORKER_DELAY_MS="$(cat "$LOCAL_HOME/run/worker_delay_ms" 2>/dev/null || echo 0)" "$LOCAL_PY" -c "$code"; fi
-}
-inject_late() {  # attempt_id → JSON de la herramienta de laboratorio
-  if [[ $MODE == docker ]]; then
-    docker exec -i tm-coordinator python - "$1" < "$TOOLS_DIR/inject_late_result.py"
-  else
-    TM_DATABASE_URL="$LOCAL_DB" "$LOCAL_PY" - "$1" < "$TOOLS_DIR/inject_late_result.py"
+    "$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -1)/psql" \
+      "postgresql:///tournament_management?host=$LOCAL_HOME/run/pg-$(node_number "$COORDINATOR")&port=${TM_LOCAL_PG_PORT:-5433}&user=tm" \
+      -Atc "$1"
   fi
 }

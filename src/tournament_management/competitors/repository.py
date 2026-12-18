@@ -19,6 +19,7 @@ class _PostgresRegistry:
         protocol: str = "nim-jsonl",
         protocol_version: int = 1,
         runtime: str = "python3.12",
+        content: bytes | None = None,
     ) -> None:
         if (
             len(artifact_hash) != 64
@@ -33,10 +34,12 @@ class _PostgresRegistry:
             raise ValueError("Runtime no permitido")
         with self.connection.cursor() as cursor:
             cursor.execute(
+                # Un artefacto anterior a guardar bytes en la base los recibe aquí.
                 """INSERT INTO artifacts
-                   (artifact_hash, size_bytes, protocol, protocol_version, runtime)
-                   VALUES (%s, %s, %s, %s, %s) ON CONFLICT DO NOTHING""",
-                (artifact_hash, size_bytes, protocol, protocol_version, runtime),
+                   (artifact_hash, size_bytes, protocol, protocol_version, runtime, content)
+                   VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT (artifact_hash)
+                   DO UPDATE SET content = COALESCE(artifacts.content, EXCLUDED.content)""",
+                (artifact_hash, size_bytes, protocol, protocol_version, runtime, content),
             )
             cursor.execute("SELECT * FROM artifacts WHERE artifact_hash = %s", (artifact_hash,))
             row = cursor.fetchone()
@@ -66,16 +69,26 @@ class _PostgresRegistry:
                 raise ConflictError("El identificador ya pertenece a otro bot")
 
     def mark_available(self, artifact_hash: str) -> None:
-        """Solo invocar después de que ArtifactStore.put haya confirmado el objeto."""
+        """Solo invocar en la misma transacción que guarda los bytes."""
         with self.connection.cursor() as cursor:
             cursor.execute(
                 """UPDATE artifacts SET available = TRUE,
-                   published_at = COALESCE(published_at, CURRENT_TIMESTAMP)
+                   published_at = COALESCE(published_at, tm_now())
                    WHERE artifact_hash = %s""",
                 (artifact_hash,),
             )
             if cursor.rowcount != 1:
                 raise KeyError(artifact_hash)
+
+    def content(self, artifact_hash: str) -> bytes | None:
+        """Bytes de un artefacto disponible; None si no existe o no los tiene."""
+        with self.connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT content FROM artifacts WHERE artifact_hash = %s AND available",
+                (artifact_hash,),
+            )
+            row = cursor.fetchone()
+        return None if row is None or row["content"] is None else bytes(row["content"])
 
     def find_competitor(self, competitor_id: str) -> RegisteredCompetitor | None:
         return self._read_competitor(competitor_id, require_available=False)

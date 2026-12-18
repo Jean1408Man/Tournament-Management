@@ -1,7 +1,27 @@
 # Crear y editar un bot
 
-Un bot es **un solo archivo Python 3.12** que juega al Nim por `stdin`/`stdout`
-([protocolo](../doc/bot-protocol.md)). Reglas:
+Un bot es **un solo archivo Python 3.12** que juega al Nim por `stdin`/`stdout`:
+un objeto JSON por línea. El árbitro empieza siempre; el bot solo responde.
+
+```text
+árbitro: {"type":"hello","protocol":"nim-jsonl","version":1}
+bot:     {"type":"ready","protocol":"nim-jsonl","version":1}
+árbitro: {"type":"start","game_id":"m1","player":0,"piles":[3,5,7],"your_turn":true}
+árbitro: {"type":"turn","turn":0,"piles":[3,5,7],"your_turn":true}
+bot:     {"type":"move","pile":1,"count":2}
+   … un "turn" por cada jugada propia …
+árbitro: {"type":"game_over","result":"win","winner":0,"reason":"last_move"}
+```
+
+- `move`: montón (desde 0) y cuántas fichas quita, al menos una. Gana quien
+  retira la última ficha.
+- `game_over` no se responde. Antes de cerrar, el árbitro puede mandar
+  `{"type":"error",…}`.
+- Pierde el bot que hace una jugada ilegal, escribe algo que no es un mensaje
+  válido, tarda más de 1 s en un turno, pasa de 256 MiB de memoria o de 1 MiB de
+  salida, o termina antes de tiempo. `bots/faulty/` tiene un ejemplo de cada caso.
+
+Reglas:
 
 - Solo biblioteca estándar, máximo 1 MiB, sin argumentos de línea de comandos.
 - `stdout` solo para mensajes del protocolo, con `flush()`; depura por `stderr`.

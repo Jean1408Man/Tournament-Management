@@ -41,6 +41,6 @@ def test_worker_delay_is_bounded_and_extends_the_attempt_deadline():
 def test_startup_logs_the_warning_and_continues(tmp_path, caplog):
     settings = Settings(attempt_timeout_ms=70_000, data_dir=str(tmp_path))
     with caplog.at_level(logging.WARNING, logger="tournament_management.runtime"):
-        with application_services(settings) as services:
+        with application_services(settings, None) as services:
             assert services is None  # sin base de datos, pero arrancó
     assert any("TM_ATTEMPT_TIMEOUT_MS=70000" in r.getMessage() for r in caplog.records)

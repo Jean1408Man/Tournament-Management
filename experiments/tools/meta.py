@@ -49,7 +49,7 @@ def docker():
         "docker_vm_memory_bytes": int(memory) if memory else None,
         "containers": limits,
         "coordinator_settings": settings(
-            (run("docker", "exec", "tm-coordinator", "env") or "").splitlines()
+            (run("docker", "exec", "tm-coordinator-1", "env") or "").splitlines()
         ),
     }
 

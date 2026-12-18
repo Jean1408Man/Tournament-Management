@@ -21,7 +21,7 @@ sample() {  # conexiones abiertas por segundo; CPU y memoria cada ~5 s
       { date +%s; docker stats --no-stream --format '{{.Name}} {{.MemUsage}} {{.CPUPerc}}' \
           $(docker ps --filter name=tm- --format '{{.Names}}'); } >> "$RESULTS/docker_stats.log"
     else
-      # Local: proceso principal de cada componente (sin sus hijos: raylet, bots).
+      # Local: proceso principal de cada componente (sin sus hijos: los bots).
       { date +%s
         for f in "$LOCAL_HOME"/run/*.pid; do
           top -b -n 2 -d 0.5 -p "$(cat "$f")" | awk -v n="$(basename "$f" .pid)" \

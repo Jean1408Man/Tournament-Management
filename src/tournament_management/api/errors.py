@@ -8,6 +8,8 @@ from tournament_management.competitors.artifact_store import ArtifactIntegrityEr
 from tournament_management.shared.errors import ConflictError, OverloadedError
 
 RETRY_AFTER_SECONDS = 5
+# Todo 503 dice cuándo reintentar: un cambio de líder dura poco.
+UNAVAILABLE_RETRY_AFTER_SECONDS = 1
 
 
 class ApiError(Exception):
@@ -18,7 +20,12 @@ class ApiError(Exception):
 
 
 def error_response(status: int, code: str, message: str) -> JSONResponse:
-    return JSONResponse(status_code=status, content={"error": {"code": code, "message": message}})
+    response = JSONResponse(
+        status_code=status, content={"error": {"code": code, "message": message}}
+    )
+    if status == 503:
+        response.headers["Retry-After"] = str(UNAVAILABLE_RETRY_AFTER_SECONDS)
+    return response
 
 
 async def storage_error(request: Request, exc: Exception) -> JSONResponse:

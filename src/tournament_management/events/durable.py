@@ -16,14 +16,19 @@ def append_event(
     *,
     detail: str | None = None,
 ) -> DomainEvent:
+    stamp = getattr(work, "stamp", None)
+    if stamp is None:
+        event_id, occurred_at = str(uuid4()), datetime.now(UTC).isoformat()
+    else:
+        event_id, occurred_at = stamp.next_event()
     event = DomainEvent(
-        event_id=str(uuid4()),
+        event_id=event_id,
         tournament_id=tournament_id,
         match_id=match_id,
         attempt_id=attempt_id,
         event_type=event_type,
         sequence=work.events.next_sequence(tournament_id),
-        occurred_at=datetime.now(UTC).isoformat(),
+        occurred_at=occurred_at,
         detail=event_type if detail is None else detail,
     )
     work.events.append(event)

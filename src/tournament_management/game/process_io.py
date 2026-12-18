@@ -13,6 +13,8 @@ import time
 
 from tournament_management.game.protocol import MAX_MESSAGE_BYTES, encode
 
+BOT_ENVIRONMENT = {"PATH": "/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8"}
+
 
 class BotFault(Exception):
     def __init__(self, player: int, reason: str):
@@ -43,9 +45,12 @@ class BotPipes:
     def start(self, command: tuple[str, ...], player: int) -> None:
         if not command or any(type(arg) is not str for arg in command):
             raise ValueError("Comando de bot inválido")
+        # Entorno mínimo: el bot no hereda el del worker (token de workers, rutas, etc.).
+        # Hay una ventana mínima entre Popen y prlimit en la que aún no tiene límite
+        # de memoria; el entorno vacío sí está desde el primer instante.
         process = subprocess.Popen(
             command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, start_new_session=True,
+            stderr=subprocess.PIPE, start_new_session=True, env=BOT_ENVIRONMENT,
         )
         self.processes.append(process)
         # Aplicar el límite desde el padre evita preexec_fn en un proceso con hilos.

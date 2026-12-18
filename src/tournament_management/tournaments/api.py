@@ -5,7 +5,12 @@ from typing import Annotated
 from fastapi import APIRouter, Query, Response
 
 from tournament_management.api.common import ErrorResponse, Identifier
-from tournament_management.api.dependencies import ExecutionServices, IdempotencyKey, Services
+from tournament_management.api.dependencies import (
+    ConfirmedServices,
+    ExecutionServices,
+    IdempotencyKey,
+    Services,
+)
 from tournament_management.tournaments.schemas import (
     CancellationResponse,
     MatchesPage,
@@ -56,14 +61,14 @@ def create(
 
 
 @router.get("/{tournament_id}", response_model=TournamentResponse)
-def get(tournament_id: Identifier, runtime: Services) -> dict:
+def get(tournament_id: Identifier, runtime: ConfirmedServices) -> dict:
     return runtime.queries.tournament(tournament_id)
 
 
 @router.get("/{tournament_id}/matches", response_model=MatchesPage)
 def matches(
     tournament_id: Identifier,
-    runtime: Services,
+    runtime: ConfirmedServices,
     offset: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
 ) -> dict:
@@ -73,6 +78,7 @@ def matches(
 @router.post("/{tournament_id}/cancel", response_model=CancellationResponse)
 def cancel(tournament_id: Identifier, runtime: Services) -> dict:
     runtime.tournaments.cancel_tournament(tournament_id)
-    if runtime.coordinator is not None:
-        runtime.coordinator.cancel(tournament_id)
+    coordinator = runtime.coordinator
+    if coordinator is not None:
+        coordinator.cancel(tournament_id)
     return {"tournament_id": tournament_id, "state": runtime.queries.state(tournament_id)}

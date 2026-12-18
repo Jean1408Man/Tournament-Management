@@ -3,6 +3,17 @@
 from importlib.resources import files
 from typing import Any
 
+MIGRATIONS = tuple(
+    (version, f"migrations/{version}.sql")
+    for version in (
+        "0001_initial",
+        "0002_durable",
+        "0003_artifact_availability",
+        "0004_raft",
+        "0005_replicated_state",
+    )
+)
+
 
 def driver() -> Any:
     try:
@@ -11,6 +22,15 @@ def driver() -> Any:
     except ModuleNotFoundError as exc:  # pragma: no cover - depende de la instalación
         raise OSError("El controlador PostgreSQL no está instalado") from exc
     return psycopg, dict_row
+
+
+def connect(database_url: str) -> Any:
+    """Conexión sin autocommit para quien escribe su propio SQL (el nodo Raft)."""
+    psycopg, _ = driver()
+    try:
+        return psycopg.connect(database_url, connect_timeout=5)
+    except psycopg.Error as exc:
+        raise OSError("PostgreSQL no disponible") from exc
 
 
 def check_connection(database_url: str) -> None:
@@ -31,7 +51,7 @@ def check_schema(database_url: str) -> None:
         with psycopg.connect(database_url, connect_timeout=3) as connection:
             rows = connection.execute("SELECT version FROM schema_migrations").fetchall()
             versions = {row[0] for row in rows}
-            if not {"0001_initial", "0002_durable", "0003_artifact_availability"} <= versions:
+            if not {version for version, _ in MIGRATIONS} <= versions:
                 raise OSError("El esquema PostgreSQL requiere tm migrate")
     except psycopg.Error as exc:
         raise OSError("El esquema PostgreSQL no está disponible; ejecuta tm migrate") from exc
@@ -46,11 +66,6 @@ def migrate(database_url: str) -> None:
     """
     psycopg, _ = driver()
     resources = files("tournament_management.database")
-    migrations = (
-        ("0001_initial", "migrations/0001_initial.sql"),
-        ("0002_durable", "migrations/0002_durable.sql"),
-        ("0003_artifact_availability", "migrations/0003_artifact_availability.sql"),
-    )
     try:
         with psycopg.connect(database_url, connect_timeout=5) as connection:
             with connection.cursor() as cursor:
@@ -61,7 +76,7 @@ def migrate(database_url: str) -> None:
                         applied_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
                     )
                 """)
-                for version, filename in migrations:
+                for version, filename in MIGRATIONS:
                     cursor.execute("SELECT 1 FROM schema_migrations WHERE version = %s", (version,))
                     if cursor.fetchone() is not None:
                         continue

@@ -29,13 +29,15 @@ from pathlib import Path
 PROJECT = Path(__file__).resolve().parents[1]
 RESULTS = PROJECT / "experiments" / "results"
 PAGE = Path(__file__).with_name("index.html")
-API = os.environ.get("TM_API", "http://127.0.0.1:8000").rstrip("/")
+BASE_PORT = int(os.environ.get("TM_API_BASE_PORT", "8000"))
+# Un coordinador N sirve en 127.0.0.1:(BASE_PORT + N). TM_API puede dar una lista
+# separada por comas; sin ella se usan las del clúster detectado (ver api_urls).
+API_ENV = os.environ.get("TM_API", "")
 LOCAL_HOME = Path(os.environ.get(
     "TM_LOCAL_HOME", Path.home() / ".local/share/tournament-management"))
-LOCAL_DB = (f"postgresql:///tournament_management?host={LOCAL_HOME}/run"
-            f"&port={os.environ.get('TM_LOCAL_PG_PORT', '5433')}&user=tm")
 MAX_WORKER = 16
-LOG_SOURCE = re.compile(r"^(coordinator|head|tm-worker-\d{1,2})$")
+LOG_SOURCE = re.compile(r"^(coordinator-[1-5]|head|tm-worker-\d{1,2})$")
+COORDINATOR_NAME = re.compile(r"^coordinator-([1-5])$")
 TOURNAMENT_ID = re.compile(r"^[A-Za-z0-9._:-]{1,200}$")
 RESULTS_LINE = re.compile(r"resultados en (experiments/results/[^\s)]+)")
 
@@ -47,18 +49,10 @@ def detect_mode() -> str:
         return forced
     if os.name == "nt":
         return "docker"
-    local_pid = LOCAL_HOME / "run" / "coordinator.pid"
+    if any(c["up"] for c in local_coordinators()):
+        return "local"
     try:
-        if local_pid.is_file():
-            os.kill(int(local_pid.read_text()), 0)
-            return "local"
-    except (OSError, ValueError):
-        pass
-    try:
-        out = subprocess.run(
-            ["docker", "container", "inspect", "--format", "{{.State.Running}}",
-             "tm-coordinator"], capture_output=True, text=True, timeout=10)
-        if out.stdout.strip() == "true":
+        if any(c["up"] for c in docker_coordinators()):
             return "docker"
         available = subprocess.run(["docker", "info", "--format", "{{.ServerVersion}}"],
                                    capture_output=True, timeout=10)
@@ -75,6 +69,61 @@ def find_bash() -> str:
     return bash
 
 
+# --- Coordinadores: nombre coordinator-N (como en los logs), puerto BASE_PORT + N ---
+
+def docker_coordinators() -> list[dict]:
+    out = subprocess.run(
+        ["docker", "ps", "-a", "--filter", "name=tm-coordinator-", "--format",
+         "{{.Names}} {{.State}}"], capture_output=True, text=True, timeout=10)
+    found = []
+    for line in out.stdout.splitlines():
+        name, _, state = line.partition(" ")
+        if re.fullmatch(r"tm-coordinator-[1-5]", name):
+            found.append({"name": name.removeprefix("tm-"), "up": state.strip() == "running"})
+    return found
+
+
+def local_coordinators() -> list[dict]:
+    found = {}
+    for pid_file in (LOCAL_HOME / "run").glob("coordinator-*.pid"):
+        try:
+            os.kill(int(pid_file.read_text()), 0)
+            found[pid_file.stem] = True
+        except (OSError, ValueError):
+            found.setdefault(pid_file.stem, False)
+    return [{"name": n, "up": up} for n, up in found.items() if COORDINATOR_NAME.match(n)]
+
+
+def raft_status(number: int) -> dict:
+    """Estado de Raft de un coordinador (público, sin token); {} si no responde."""
+    try:
+        url = f"http://127.0.0.1:{BASE_PORT + number}/internal/raft/status"
+        with urllib.request.urlopen(url, timeout=2) as response:
+            return json.load(response)
+    except (OSError, ValueError):
+        return {}
+
+
+def coordinators(mode: str) -> list[dict]:
+    """Coordinadores del clúster con su rol de Raft, ordenados por número."""
+    found = docker_coordinators() if mode == "docker" else local_coordinators()
+    result = []
+    for item in sorted(found, key=lambda c: c["name"]):
+        number = int(item["name"].rsplit("-", 1)[1])
+        status = raft_status(number) if item["up"] else {}
+        result.append({**item, "number": number, "role": status.get("role", ""),
+                       "term": status.get("term"), "commit_index": status.get("commit_index"),
+                       "leader_id": status.get("leader_id")})
+    return result
+
+
+def api_urls(mode: str) -> list[str]:
+    if API_ENV:
+        return [u.strip().rstrip("/") for u in API_ENV.split(",") if u.strip()]
+    nodes = [c for c in coordinators(mode)] or [{"number": 1}]
+    return [f"http://127.0.0.1:{BASE_PORT + c['number']}" for c in nodes]
+
+
 # --- Órdenes (E4.16 b): lista cerrada, argumentos validados, nunca texto a la shell ---
 
 LOAD_MIXES = {
@@ -85,24 +134,23 @@ LOAD_MIXES = {
                  "--bot", "optimal"],
 }
 DESCRIPTIONS = {
-    "cluster-start": "Levanta PostgreSQL, el head de Ray, 4 workers y el coordinador (1–2 min). "
-                     "La espera (s) retrasa cada partida en el worker para poder matarlo o "
-                     "pausarlo; 0 = sin espera.",
+    "cluster-start": "Levanta 3 o 5 coordinadores (cada uno con su PostgreSQL) y los workers "
+                     "que juegan las partidas. La espera (s) retrasa cada partida para poder "
+                     "matar o pausar algo; 0 = sin espera.",
     "cluster-stop": "Detiene todo; los torneos guardados se conservan.",
     "cluster-status": "Comprueba cada pieza e imprime la configuración del coordinador.",
     "worker-add": "Une un worker nuevo al clúster: más partidas a la vez.",
     "worker-fail": "Mata un worker de golpe; sus partidas se repiten en otro.",
     "worker-recover": "Vuelve a arrancar un worker caído.",
-    "scenario:cancelled-tournament": "Cancela con partidas en marcha: nada más se acepta.",
+    "worker-remove": "Retirada ordenada: acaba lo que juega, entrega y se va sin reintentos.",
+    "coordinator-kill-leader": "Mata al líder de Raft; los demás eligen otro y el torneo sigue.",
+    "coordinator-kill-follower": "Mata a un seguidor; el clúster no se entera.",
+    "coordinator-stop": "Para un coordinador de forma ordenada.",
+    "coordinator-fail": "Mata un coordinador concreto de golpe.",
+    "coordinator-recover": "Arranca un coordinador parado: se pone al día con el líder.",
     "scenario:coordinator-restart": "Mata y rearranca el coordinador: no se pierde nada.",
     "scenario:faulty-bot": "Siete bots defectuosos contra el óptimo: pierden ellos, no el worker.",
-    "scenario:head-loss": "Mata el head de Ray y aplica la recuperación de OPERATIONS.md.",
-    "scenario:late-result": "Entrega un resultado viejo tras un reintento: se descarta.",
-    "scenario:worker-loss": "Mata el worker de una partida: se repite en otro, sin derrotas.",
-    "scenario:worker-partition": "Corta 60 s la red de un worker: un único resultado aceptado.",
-    "scenario:worker-pause": "Congela un worker 100 s: vence el plazo y se reintenta.",
-    "scenario:worker-pause-40": "Congela un worker 40 s: el árbitro lo detecta y se reintenta.",
-    "load-lenta": "22 partidas largas con bots lentos: los 4 workers ocupados a la vez.",
+    "load-lenta": "22 partidas largas con bots lentos, varias a la vez.",
     "load-nim": "134 partidas rápidas con el bot óptimo: mide al coordinador.",
     "tournament": "Un torneo a tu medida: formato, bots y montones.",
     "verify": "Comprueba las reglas I1–I6 sobre la evidencia de una ejecución.",
@@ -114,7 +162,7 @@ MAX_DELAY_S = 60  # tope de TM_WORKER_DELAY_MS (config.MAX_WORKER_DELAY_MS) en s
 
 def scenarios(mode: str) -> list[str]:
     names = sorted(p.stem for p in (PROJECT / "experiments/scenarios").glob("*.sh"))
-    return [n for n in names if n != "load" and not (mode == "local" and n == "worker-partition")]
+    return [n for n in names if n != "load"]
 
 
 def bots() -> list[str]:
@@ -156,15 +204,20 @@ def next_worker(workers: list[dict]) -> str | None:
 def catalog(mode: str) -> list[dict]:
     """Órdenes que ofrece la página: id, grupo, etiqueta, descripción y argumento."""
     items = [
-        ("cluster-start", "Clúster", "Arrancar", "delay"),
+        ("cluster-start", "Clúster", "Arrancar", "start"),
         ("cluster-stop", "Clúster", "Parar", None),
         ("cluster-status", "Clúster", "Estado", None),
         ("worker-add", "Workers", "Añadir worker", "worker-next"),
         ("worker-fail", "Workers", "Provocar fallo", "worker-up"),
         ("worker-recover", "Workers", "Recuperar worker", "worker-down"),
+        ("worker-remove", "Workers", "Retirar worker", "worker-up"),
+        ("coordinator-kill-leader", "Coordinadores", "Matar al líder", None),
+        ("coordinator-kill-follower", "Coordinadores", "Matar a un seguidor", None),
+        ("coordinator-fail", "Coordinadores", "Provocar fallo", "coordinator-up"),
+        ("coordinator-stop", "Coordinadores", "Parar (ordenado)", "coordinator-up"),
+        ("coordinator-recover", "Coordinadores", "Recuperar coordinador", "coordinator-down"),
     ]
     items += [(f"scenario:{n}", "Escenarios", n, None) for n in scenarios(mode)]
-    items.append(("scenario:worker-pause-40", "Escenarios", "worker-pause (40 s)", None))
     items += [(k, "Carga", v[0], None) for k, v in LOAD_MIXES.items()]
     items.append(("tournament", "Torneo a medida", "Crear torneo", "tournament"))
     items.append(("verify", "Verificar", "tm verify", "results"))
@@ -207,27 +260,58 @@ def tournament_args(arg: object) -> list[str]:
             "--piles", json.dumps(piles, separators=(",", ":"))]
 
 
-def build_command(mode: str, command: str, arg: object,
-                  workers: list[dict] | None = None) -> tuple[list[str], dict]:
+def build_command(mode: str, command: str, arg: object, workers: list[dict] | None = None,
+                  coordinators_list: list[dict] | None = None) -> tuple[list[str], dict]:
     """(argv, entorno extra) de una orden de la lista; ValueError si no lo es."""
     bash = find_bash()
     env = {"TM_SCENARIO_MODE": mode}
     name = ""
-    if command in ("worker-add", "worker-fail", "worker-recover"):
+    if command in ("worker-add", "worker-fail", "worker-recover", "worker-remove"):
         workers = cluster_workers(mode) if workers is None else workers
         state = {w["name"]: w["up"] for w in workers}
         name = arg if isinstance(arg, str) and LOG_SOURCE.match(arg) else ""
         valid = {"worker-add": bool(name) and name == next_worker(workers),
                  "worker-fail": state.get(name) is True,
+                 "worker-remove": state.get(name) is True,
                  "worker-recover": state.get(name) is False}[command]
         if not valid:
             raise ValueError(f"{arg!r} no vale para esta orden con los workers actuales")
     if command == "cluster-start":
-        # Segundos de espera del worker antes de cada partida; sin valor, ninguna.
-        delay = 0 if arg is None else arg
+        # Un entero (espera en segundos) o {"delay", "coordinators", "workers"}.
+        options = arg if isinstance(arg, dict) else {"delay": 0 if arg is None else arg}
+        delay = options.get("delay", 0)
         if type(delay) is not int or not 0 <= delay <= MAX_DELAY_S:
             raise ValueError(f"la espera debe ser un entero de 0 a {MAX_DELAY_S} segundos")
         env["TM_WORKER_DELAY_MS"] = str(delay * 1000)
+        count, workers_n = options.get("coordinators", 3), options.get("workers", 3)
+        if count not in (3, 5):
+            raise ValueError("el grupo Raft tiene 3 o 5 coordinadores")
+        if type(workers_n) is not int or not 0 <= workers_n <= MAX_WORKER:
+            raise ValueError(f"los workers van de 0 a {MAX_WORKER}")
+        env["TM_COORDINATOR_COUNT"] = str(count)
+        env["TM_WORKERS"] = str(workers_n)
+    if command.startswith("coordinator-"):
+        nodes = coordinators(mode) if coordinators_list is None else coordinators_list
+        target = ""
+        if command == "coordinator-kill-leader":
+            target = next((c["name"] for c in nodes if c["role"] == "leader"), "")
+        elif command == "coordinator-kill-follower":
+            target = next((c["name"] for c in nodes if c["role"] == "follower"), "")
+        else:
+            wanted = command == "coordinator-recover"
+            target = arg if isinstance(arg, str) and any(
+                c["name"] == arg and c["up"] != wanted for c in nodes) else ""
+        if not target:
+            raise ValueError("no hay un coordinador adecuado para esta orden ahora mismo")
+        number = target.rsplit("-", 1)[1]
+        verb = {"coordinator-kill-leader": "kill", "coordinator-kill-follower": "kill",
+                "coordinator-fail": "kill", "coordinator-stop": "stop",
+                "coordinator-recover": "start"}[command]
+        if mode == "docker":
+            env["MSYS_NO_PATHCONV"] = "1"
+            return [bash, "deploy/docker/coordinator.sh", verb, number], env
+        local = {"kill": "kill", "stop": "kill", "start": "restore"}[verb]
+        return [bash, "deploy/local/local-cluster.sh", local, target], env
     if command == "verify":
         if arg not in results_folders():
             raise ValueError("carpeta de resultados desconocida")
@@ -236,9 +320,6 @@ def build_command(mode: str, command: str, arg: object,
                 "--evidence", f"experiments/results/{arg}"], env
     if command.startswith("scenario:"):
         scenario = command.split(":", 1)[1]
-        if scenario == "worker-pause-40":
-            env["TM_PAUSE_SECONDS"] = "40"
-            scenario = "worker-pause"
         if scenario not in scenarios(mode):
             raise ValueError("escenario desconocido")
         return [bash, f"experiments/scenarios/{scenario}.sh"], env
@@ -250,22 +331,22 @@ def build_command(mode: str, command: str, arg: object,
         env["MSYS_NO_PATHCONV"] = "1"  # como campaign.sh: rutas a docker sin convertir
         scripts = {"cluster-start": "start-cluster.sh", "cluster-stop": "stop-cluster.sh",
                    "cluster-status": "cluster-status.sh"}
-        if command == "cluster-start":
-            env["TM_BACKEND"] = "ray"
         if command in scripts:
             return [bash, f"deploy/docker/{scripts[command]}"], env
-        if command == "worker-add":
-            return [bash, "deploy/docker/add-worker.sh", name], env
-        if command == "worker-fail":
-            return [bash, "deploy/docker/fail-worker.sh", name], env
-        if command == "worker-recover":
-            return ["docker", "start", name], env
+        number = name.rsplit("-", 1)[-1]
+        verbs = {"worker-add": "add", "worker-fail": "kill", "worker-recover": "start",
+                 "worker-remove": "remove"}
+        if command in verbs:
+            return [bash, "deploy/docker/worker.sh", verbs[command], number], env
     else:
         local = {"cluster-start": "start", "cluster-stop": "stop", "cluster-status": "status"}
         if command in local:
             return [bash, "deploy/local/local-cluster.sh", local[command]], env
         if command == "worker-add":
             return [bash, "deploy/local/local-cluster.sh", "add-worker",
+                    name.rsplit("-", 1)[1]], env
+        if command == "worker-remove":
+            return [bash, "deploy/local/local-cluster.sh", "remove-worker",
                     name.rsplit("-", 1)[1]], env
         if command == "worker-fail":
             return [bash, "deploy/local/local-cluster.sh", "kill", name], env
@@ -285,20 +366,18 @@ def warning(mode: str) -> str:
         if not ok:
             return ("Docker no responde: abre Docker Desktop. Si el clúster es el local de "
                     "WSL, arranca el panel dentro de WSL con TM_UI_MODE=local.")
-        running = subprocess.run(
-            ["docker", "container", "inspect", "--format", "{{.State.Running}}",
-             "tm-coordinator"], capture_output=True, text=True, timeout=10)
-        if running.stdout.strip() != "true":
+        if not any(c["up"] for c in docker_coordinators()):
             return ("Clúster Docker apagado. Pulsa Arrancar; si quedaron contenedores "
                     "detenidos, usa primero Parar para retirarlos.")
-    elif not (LOCAL_HOME / "run").is_dir():
+    elif not any(c["up"] for c in local_coordinators()):
         return "No hay clúster local: pulsa Arrancar o usa deploy/local/local-cluster.sh start."
-    try:
-        with urllib.request.urlopen(f"{API}/ready", timeout=2) as response:
-            if response.status == 200:
-                return ""
-    except (OSError, urllib.error.HTTPError):
-        pass
+    for base in api_urls(mode):
+        try:
+            with urllib.request.urlopen(f"{base}/ready", timeout=2) as response:
+                if response.status == 200:
+                    return ""
+        except (OSError, urllib.error.HTTPError):
+            continue
     return "El clúster está arrancando o la API aún no está disponible."
 
 
@@ -380,18 +459,29 @@ SELECT coalesce(json_agg(r ORDER BY r.seconds DESC), '[]') FROM (
 """
 
 
+def reading_node(mode: str) -> dict | None:
+    """Nodo cuya base se consulta: el líder (la más al día) o el primero en marcha."""
+    running = [c for c in coordinators(mode) if c["up"]]
+    return next((c for c in running if c["role"] == "leader"), running[0] if running else None)
+
+
 def query(mode: str, sql: str) -> object:
     """Consulta de solo lectura (como db_scalar de lib.sh) que devuelve un JSON."""
     readonly = "-c default_transaction_read_only=on"
+    node = reading_node(mode)
+    if node is None:
+        raise RuntimeError("no hay ningún coordinador en marcha")
     if mode == "docker":
-        argv = ["docker", "exec", "-e", f"PGOPTIONS={readonly}", "tm-coordinator",
+        argv = ["docker", "exec", "-e", f"PGOPTIONS={readonly}", f"tm-{node['name']}",
                 "psql", "-h", "/run/postgresql", "-U", "tm", "-d", "tournament_management",
                 "-Atc", sql]
         env = None
     else:
         bins = sorted(Path("/usr/lib/postgresql").glob("*/bin/psql"),
                       key=lambda p: int(p.parts[-3]) if p.parts[-3].isdigit() else 0)
-        argv = [str(bins[-1]) if bins else "psql", LOCAL_DB, "-Atc", sql]
+        url = (f"postgresql:///tournament_management?host={LOCAL_HOME}/run/pg-{node['number']}"
+               f"&port={os.environ.get('TM_LOCAL_PG_PORT', '5433')}&user=tm")
+        argv = [str(bins[-1]) if bins else "psql", url, "-Atc", sql]
         env = {**os.environ, "PGOPTIONS": readonly}
     out = subprocess.run(argv, capture_output=True, timeout=10, env=env)
     if out.returncode:
@@ -399,16 +489,23 @@ def query(mode: str, sql: str) -> object:
     return json.loads(out.stdout.decode("utf-8") or "[]")
 
 
-def api_get(path: str) -> object:
-    with urllib.request.urlopen(f"{API}{path}", timeout=5) as response:
-        return json.load(response)
+def api_get(path: str, mode: str = "docker") -> object:
+    """GET a la API pública probando cada coordinador: cualquiera atiende y reenvía al líder."""
+    last: Exception = OSError("no hay ningún coordinador en marcha")
+    for base in api_urls(mode):
+        try:
+            with urllib.request.urlopen(f"{base}{path}", timeout=5) as response:
+                return json.load(response)
+        except (OSError, ValueError) as error:  # incluye HTTPError y 503 sin líder
+            last = error
+    raise OSError(str(last))
 
 
 def log_sources(mode: str) -> list[str]:
     if mode == "docker":
         out = subprocess.run(["docker", "ps", "-a", "--filter", "name=tm-", "--format",
                               "{{.Names}}"], capture_output=True, text=True, timeout=10)
-        names = [n.removeprefix("tm-") if n in ("tm-coordinator", "tm-head") else n
+        names = [n.removeprefix("tm-") if n.startswith("tm-coordinator") or n == "tm-head" else n
                  for n in out.stdout.split()]
     else:
         names = [p.stem for p in (LOCAL_HOME / "logs").glob("*.log")]
@@ -478,7 +575,7 @@ class Handler(BaseHTTPRequestHandler):
         routes = {
             "/": self.page,
             "/api/meta": self.meta,
-            "/api/workers": lambda: self.reply(200, api_get("/api/v1/workers")),
+            "/api/workers": lambda: self.reply(200, api_get("/api/v1/workers", self.mode)),
             "/api/tournaments": lambda: self.reply(200, query(self.mode, TOURNAMENTS_SQL)),
             "/api/attempts": lambda: self.reply(200, query(self.mode, ATTEMPTS_SQL)),
             "/api/run": lambda: self.reply(200, self.runner.status() or {}),
@@ -528,7 +625,8 @@ class Handler(BaseHTTPRequestHandler):
         problem = warning(self.mode)
         workers = [] if problem else cluster_workers(self.mode)
         self.reply(200, {
-            "mode": self.mode, "api": API, "warning": problem,
+            "mode": self.mode, "api": ", ".join(api_urls(self.mode)), "warning": problem,
+            "coordinators": [] if problem else coordinators(self.mode),
             "commands": catalog(self.mode), "bots": bots(),
             "results": [{"name": n, "label": result_label(n)} for n in results_folders()[:15]],
             "workers": workers, "next_worker": next_worker(workers),
@@ -569,14 +667,23 @@ class Handler(BaseHTTPRequestHandler):
         vuelve a conectar con Last-Event-ID y la API reanuda (contrato 1.1.0)."""
         if not TOURNAMENT_ID.match(tournament):
             raise ValueError("identificador de torneo no válido")
-        request = urllib.request.Request(
-            f"{API}/api/v1/tournaments/{urllib.parse.quote(tournament)}/events")
-        if self.headers.get("Last-Event-ID"):
-            request.add_header("Last-Event-ID", self.headers["Last-Event-ID"])
-        try:
-            upstream = urllib.request.urlopen(request, timeout=30)
-        except urllib.error.HTTPError as error:
-            self.reply(error.code, {"error": f"la API respondió {error.code}"})
+        upstream, failure = None, None
+        for base in api_urls(self.mode):  # el siguiente coordinador si uno no responde
+            request = urllib.request.Request(
+                f"{base}/api/v1/tournaments/{urllib.parse.quote(tournament)}/events")
+            if self.headers.get("Last-Event-ID"):
+                request.add_header("Last-Event-ID", self.headers["Last-Event-ID"])
+            try:
+                upstream = urllib.request.urlopen(request, timeout=30)
+                break
+            except urllib.error.HTTPError as error:
+                failure = error.code
+                if error.code < 500:
+                    break
+            except OSError:
+                continue
+        if upstream is None:
+            self.reply(failure or 502, {"error": f"la API respondió {failure or 'sin respuesta'}"})
             return
         self.start_sse()
         try:
@@ -595,7 +702,8 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError("origen de logs no válido")
         self.start_sse()
         if self.mode == "docker":
-            name = f"tm-{source}" if source in ("coordinator", "head") else source
+            prefixed = source.startswith("coordinator") or source == "head"
+            name = f"tm-{source}" if prefixed else source
             process = subprocess.Popen(
                 ["docker", "logs", "-f", "--tail", "200", name], stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -638,7 +746,7 @@ def main() -> None:
     Handler.mode = detect_mode()
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     server.daemon_threads = True
-    print(f"Panel en modo {Handler.mode} (API {API})")
+    print(f"Panel en modo {Handler.mode} (API {', '.join(api_urls(Handler.mode))})")
     print(f"Abre: http://127.0.0.1:{port}/?token={Handler.token}", flush=True)
     try:
         server.serve_forever()

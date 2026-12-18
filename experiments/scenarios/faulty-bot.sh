@@ -19,7 +19,7 @@ for bot in "${faulty[@]}"; do
   tournaments+=("$tournament")
 done
 sample_workers final
-workers_json=$(curl -s "$API/api/v1/workers")
+workers_json=$(api /api/v1/workers)
 run_checks "$workers_json" "${tournaments[@]}" <<'EOF'
 import json, sys
 from checks import Evidence

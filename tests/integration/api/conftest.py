@@ -18,6 +18,10 @@ from .client import ApiClient
 @pytest.fixture
 def api_factory(database, tmp_path, monkeypatch):
     running = []
+    # Un servidor en el proceso de pytest nunca puede terminar el proceso:
+    # se anota y la prueba decide.
+    exits = []
+    monkeypatch.setattr("tournament_management.runtime.stop_process", lambda: exits.append(1))
 
     def start(*, runner=None, **settings):
         if runner is not None:
@@ -27,6 +31,8 @@ def api_factory(database, tmp_path, monkeypatch):
             + urlencode(conninfo_to_dict(database), quote_via=quote),
             "data_dir": str(tmp_path / "state"),
             "retry_delay_ms": 0,
+            # Estas pruebas miran la API, no a los workers: el líder juega las partidas.
+            "execution_backend": "local",
             **settings,
         }
         app = create_app(Settings(**configuration))
