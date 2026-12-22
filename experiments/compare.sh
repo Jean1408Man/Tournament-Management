@@ -1,9 +1,4 @@
 #!/usr/bin/env bash
-# Una ronda de medidas para comparar la Fase 1 con la Fase 2 (nativa) en
-# Docker. Mide la versión de este checkout: el mismo script, copiado a la rama
-# de la Fase 1, mide aquella. Para que la deriva de la máquina afecte a las dos
-# por igual, se alternan las versiones: ronda en la Fase 1, ronda en la Fase 2,
-# y así hasta completar las repeticiones.
 # Cada ronda:
 #   arranque (startup.sh) con el clúster parado;
 #   carga lenta y carga Nim (las mismas mezclas que la campaña);

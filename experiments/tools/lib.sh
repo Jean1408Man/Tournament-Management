@@ -200,6 +200,23 @@ leader_first() {
   echo "$API"
 }
 
+# --- Red degradada con tc netem (F3, F4) ---
+# Retrasa o pierde los paquetes que SALEN de un contenedor (necesita iproute2 en
+# la imagen y --cap-add NET_ADMIN, ver deploy/docker/common.sh). Cada contenedor
+# degradado queda en netem.txt para que net_restore_all lo deje como estaba.
+net_degrade() {  # contenedor regla-netem... (p. ej. delay 300ms 50ms, o loss 20%)
+  MSYS_NO_PATHCONV=1 docker exec --user root "$1" tc qdisc replace dev eth0 root netem "${@:2}"
+  echo "$1" >> "$RESULTS/netem.txt"
+}
+net_restore() {  # contenedor
+  MSYS_NO_PATHCONV=1 docker exec --user root "$1" tc qdisc del dev eth0 root 2>/dev/null || true
+}
+net_restore_all() {
+  local name
+  [[ -f "$RESULTS/netem.txt" ]] || return 0
+  for name in $(sort -u "$RESULTS/netem.txt"); do net_restore "$name"; done
+}
+
 # --- Mensajes de worker inyectados (F21) ---
 worker_incarnation() {  # worker → su encarnación actual, según su propio registro
   docker logs "$1" 2>&1 | grep -oE 'encarnación [0-9a-f]{32}\)' | tail -1 | grep -oE '[0-9a-f]{32}'

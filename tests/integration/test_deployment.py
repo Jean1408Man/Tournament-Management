@@ -224,6 +224,9 @@ def test_start_runs_three_raft_coordinators_each_with_its_database(fake_commands
     # El token de coordinadores no llega a los workers (los bots comparten su proceso padre).
     assert all(env_value(runs[name], "TM_COORDINATOR_TOKEN") is None for name in WORKERS)
     assert all(env_value(runs[name], "TM_WORKER_TOKEN") == worker_token for name in COORDINATORS)
+    # Los escenarios de red (tc netem) necesitan cambiar la red de cada contenedor.
+    for args in runs.values():
+        assert args[args.index("--cap-add") + 1] == "NET_ADMIN"
 
 
 @pytest.mark.parametrize("leftover", ["tm-postgres", "tm-head", "tm-coordinator"])
@@ -268,6 +271,8 @@ def test_only_the_coordinator_image_installs_postgresql():
     assert '"postgresql-$PG_MAJOR"' in stages["coordinator"]
     assert "postgresql" not in stages["base"].lower()
     assert "postgresql" not in stages["worker"].lower()
+    # tc para los escenarios de red, en las dos imágenes (las dos parten de base).
+    assert "iproute2" in stages["base"]
 
 
 @pytest.mark.parametrize("key", ["TM_WORKER_TOKEN", "TM_COORDINATOR_TOKEN"])

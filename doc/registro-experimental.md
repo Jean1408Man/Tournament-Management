@@ -441,9 +441,41 @@ el cliente).
 9. **Conclusión:** pendiente de ejecución.
 10. **Incertidumbre restante:** pendiente de ejecución.
 
-## Pendiente de decisión
+## Red degradada
 
 ### Nodo lento y pérdida de paquetes (F3, F4)
 
-Sin escenario todavía: depende de la decisión 1 del plan (`tc netem`, límite de
-CPU o las dos). La ficha se escribe cuando se decida.
+1. **Escenario:** `network.sh` con los casos `slow-follower`, `slow-leader`,
+   `lossy-leader`, `slow-worker` y `very-slow-worker`.
+2. **Carga:** round-robin de cuatro bots lentos y 10 escrituras de prueba
+   (registros de bots, una tras otra, contra el líder) antes y durante la
+   degradación.
+3. **Afirmación:** un nodo lento o una red que pierde paquetes no rompe ninguna
+   garantía: un único resultado por partida, ninguna derrota por la red e
+   I1–I6. Un nodo lento no se confunde con uno caído mientras su retraso quede
+   por debajo de los plazos (latido de Raft, sospecha de los workers).
+4. **Predicción:**
+   - `slow-follower` (300 ms): ninguna elección; las escrituras tardan lo mismo
+     que antes, porque confirma la mayoría sin el lento;
+   - `slow-leader` (300 ms): ninguna elección (los latidos llegan tarde, pero
+     siguen llegando cada 250 ms); cada escritura tarda al menos 300 ms más;
+   - `lossy-leader` (30 %): TCP repite lo perdido, así que los mensajes llegan
+     tarde en vez de perderse; las escrituras tardan más y con más variación;
+     puede haber alguna elección y algún 503 pasajero; ninguna violación;
+   - `slow-worker` (300 ms): el worker no pasa a sospechoso y su partida se
+     acepta sin repetirse;
+   - `very-slow-worker` (4 s): el worker pasa a sospechoso sin estar caído y no
+     recibe trabajo nuevo; si llega a perdido, su partida se repite y su
+     resultado tardío se descarta; ninguna derrota.
+5. **Configuración:** la común con 5 coordinadores. `tc netem` sobre la red de
+   salida del contenedor elegido durante 30 s; las imágenes llevan `iproute2`
+   y los contenedores, `--cap-add NET_ADMIN`.
+6. **Fallo provocado:** `tc qdisc replace dev eth0 root netem delay 300ms 50ms`
+   (4 s en `very-slow-worker`) o `loss 30%`, y después `tc qdisc del`.
+7. **Evidencia:** la común, más `probes.txt` (código y duración de cada
+   escritura de prueba), `network.json` (elecciones, resumen de las escrituras
+   y motivos de los intentos fallidos) y `workers.log` (estado de los workers
+   antes, durante y después).
+8. **Resultado observado:** pendiente de ejecución.
+9. **Conclusión:** pendiente de ejecución.
+10. **Incertidumbre restante:** pendiente de ejecución.

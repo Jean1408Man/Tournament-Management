@@ -33,6 +33,12 @@ orquestador, sin política de reinicio y sin comprobaciones de salud que
 reinicien contenedores: detectar caídas y elegir otro líder lo hacen Raft y el
 registro de workers.
 
+Las imágenes incluyen `iproute2` y los contenedores arrancan con la capacidad
+`NET_ADMIN`, que solo permite cambiar la red del propio contenedor. Lo usan los
+escenarios de red (`tc netem`) para retrasar o perder paquetes; el sistema no lo
+necesita. Un bot también podría usarla dentro de su worker: los bots ya no están
+aislados frente a código malicioso (límite declarado).
+
 ## Solo para desarrollo
 
 - **pytest:** pruebas.

@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Campaña: cada escenario con repeticiones y tm verify en cada ejecución.
 # Escenarios clave (carga): 5; resto: 3. Los escenarios que provocan fallos con
-# Docker (workers, partición, mensajes inyectados) solo corren en Docker; en
-# Docker la campaña empieza midiendo el arranque (experiments/tools/startup.sh).
+# Docker (workers, partición, red degradada, mensajes inyectados) solo corren en
+# Docker; en Docker la campaña empieza midiendo el arranque (experiments/tools/startup.sh).
+# Con 5 coordinadores (TM_COORDINATOR_COUNT=5, el clúster de la Fase 3) corren
+# además trace, suspect-load, coordinators, network y pairs.
 # Uso: bash experiments/campaign.sh [docker|local]
 #   TM_CAMPAIGN_KEY_REPS / TM_CAMPAIGN_REPS cambian las repeticiones (local: 1 y 1).
 # Arranca el clúster (deploy/docker/start-cluster.sh o deploy/local/local-cluster.sh), lo
@@ -75,12 +77,15 @@ if [[ $mode == docker ]]; then
     run "$rest" bash "$S/trace.sh"
     run "$rest" bash "$S/suspect-load.sh"
     for case in leader-and-follower two-followers minority-leader; do run "$rest" bash "$S/coordinators.sh" "$case"; done
+    for case in slow-follower slow-leader lossy-leader slow-worker very-slow-worker; do
+      run "$rest" bash "$S/network.sh" "$case"
+    done
     for case in follower-and-worker two-workers same-coordinator-processes \
         coordinator-processes-two-nodes worker-agent-and-node; do
       run "$rest" bash "$S/pairs.sh" "$case"
     done
   else
-    echo "Aviso: el clúster no es de 5 coordinadores; se omiten trace, suspect-load, coordinators (también minority-leader) y pairs" | tee -a "$log"
+    echo "Aviso: el clúster no es de 5 coordinadores; se omiten trace, suspect-load, coordinators (también minority-leader), network y pairs" | tee -a "$log"
   fi
 fi
 cluster TM_MAX_ACTIVE_TOURNAMENTS=3

@@ -69,8 +69,10 @@ if [[ ! "$TM_WORKER_DELAY_MS" =~ ^[0-9]+$ ]] || ((10#$TM_WORKER_DELAY_MS > 60000
   exit 1
 fi
 
+# NET_ADMIN deja al contenedor cambiar solo su propia red: lo usan los escenarios
+# de red (tc netem en experiments/scenarios/network.sh), no el sistema.
 TM_RUN_BASE=(--detach --pull never --init --network tm-net --label "$TM_LABEL_KEY=$TM_LABEL_VALUE"
-             --log-opt max-size=10m --log-opt max-file=3
+             --cap-add NET_ADMIN --log-opt max-size=10m --log-opt max-file=3
              --env "TM_ARTIFACT_MAX_BYTES=$TM_ARTIFACT_MAX_BYTES")
 
 die() { printf '%s\n' "$*" >&2; exit 1; }

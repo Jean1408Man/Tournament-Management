@@ -81,7 +81,13 @@ término, en todos los nodos).
   clientes leen sin parar mientras se mata al líder; mide peticiones por operación y
   por segundo antes y después del fallo (`storm.json`).
 
-Pendiente de decidir: el escenario de nodo lento y pérdida de paquetes.
+- **`network.sh CASO` — nodo lento y pérdida de paquetes con `tc netem` (solo Docker; en la
+  campaña, con 5 coordinadores).** Degrada 30 s la red de salida de un contenedor con
+  intentos en curso: `slow-follower` y `slow-leader` (300 ms), `lossy-leader` (30 % de
+  pérdida), `slow-worker` (300 ms) y `very-slow-worker` (4 s, más que la sospecha). Mide
+  10 escrituras antes y durante (`network.json`) y cuenta las elecciones. Las imágenes
+  llevan `iproute2` y los contenedores `--cap-add NET_ADMIN`; tras cambiar el Dockerfile
+  hay que reconstruir con `bash deploy/docker/build-image.sh`.
 
 ## Ejecutar
 

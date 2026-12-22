@@ -10,6 +10,11 @@ ENV PYTHONUNBUFFERED=1 \
     TM_DATA_DIR=/var/lib/tm
 
 WORKDIR /opt/tm
+# tc (iproute2): los escenarios de red retrasan o pierden paquetes dentro del
+# contenedor con netem. Solo surte efecto con --cap-add NET_ADMIN (common.sh).
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends iproute2 \
+    && rm -rf /var/lib/apt/lists/*
 # Docker descarga y verifica las capas de la imagen oficial de uv.
 # Evita instalar el wheel de uv mediante pip en conexiones interrumpidas.
 COPY --from=ghcr.io/astral-sh/uv:0.12.2 /uv /usr/local/bin/uv
