@@ -40,3 +40,18 @@ def test_the_same_entry_with_different_terms_fails(tmp_path, capsys):
 
 def test_missing_logs_fail_instead_of_passing_silently(tmp_path):
     assert raft_check.main(str(tmp_path)) == 1
+
+
+def test_replacing_unapplied_entries_passes_and_is_reported(tmp_path, capsys):
+    write(tmp_path, 1, ["Aplicada la entrada 1 del término 2",
+                        "Sustituidas las entradas 2 a 3 por las del líder del término 3",
+                        "Aplicada la entrada 2 del término 3"])
+    assert raft_check.main(str(tmp_path)) == 0
+    assert "coordinator-1 desde 2" in capsys.readouterr().out
+
+
+def test_replacing_an_applied_entry_fails(tmp_path, capsys):
+    write(tmp_path, 1, ["Aplicada la entrada 2 del término 2",
+                        "Sustituidas las entradas 2 a 2 por las del líder del término 3"])
+    assert raft_check.main(str(tmp_path)) == 1
+    assert "ninguna entrada aplicada" in capsys.readouterr().out

@@ -17,6 +17,8 @@ Uso: PYTHONPATH=src python experiments/tools/load.py --out DIR \\
 Los escenarios de fallo crean con `create API DIR CUERPO` y escuchan
 con `follow API DIR TORNEO`; cada torneo deja client-<torneo>.jsonl.
 `metrics DIR` recalcula metrics.json de una carpeta ya guardada.
+`recovery DIR` escribe recovery.json: segundos desde cada fallo anotado en
+faults.txt (lib.sh mark_fault) hasta lo siguiente que recibió el cliente.
 API es una lista de coordinadores separada por comas (ver Api).
 """
 
@@ -53,11 +55,16 @@ def request(method, url, data=None, headers=None):
 class Api:
     """Coordinadores separados por comas. Empieza por el último que respondió
     y pasa al siguiente si no hay conexión o da 503; repite la misma petición,
-    con la misma Idempotency-Key, hasta TM_CLIENT_RETRY_S segundos."""
+    con la misma Idempotency-Key, hasta TM_CLIENT_RETRY_S segundos.
+    `tries()` da las repeticiones de la última petición de este hilo (F17)."""
 
     def __init__(self, addresses):
         self.addresses = addresses.split(",")
         self.current = 0  # compartido por los hilos: basta con que sea uno válido
+        self.local = threading.local()
+
+    def tries(self):
+        return getattr(self.local, "tries", 0)
 
     @property
     def url(self):
@@ -68,7 +75,7 @@ class Api:
 
     def request(self, method, path, data=None, headers=None):
         deadline = time.monotonic() + RETRY_S
-        tries = 0
+        tries = self.local.tries = 0
         while True:
             try:
                 answer = request(method, self.url + path, data, headers)
@@ -81,7 +88,7 @@ class Api:
                 if time.monotonic() > deadline:
                     return answer
             self.next()
-            tries += 1
+            tries = self.local.tries = tries + 1
             if tries % len(self.addresses) == 0:  # una vuelta entera sin éxito
                 time.sleep(1)
 
@@ -173,6 +180,13 @@ class Client:
             headers={"Content-Type": "application/json", "Idempotency-Key": tournament_id},
         )
 
+    def timed_post(self, tournament_id, body):
+        """post() más su duración y sus repeticiones por 503 o sin conexión."""
+        start = time.time()
+        status, headers, answer = self.post(tournament_id, body)
+        return status, headers, answer, {
+            "latency_s": round(time.time() - start, 4), "retries": self.api.tries()}
+
     def follow(self, tournament_id, deadline):
         listen(
             self.api,
@@ -183,10 +197,12 @@ class Client:
 
     def run(self, tournament_id, body, deadline):
         """Crea (respetando 429), escucha en vivo hasta el final y guarda la evidencia."""
+        first = time.time()
         while True:
-            status, headers, answer = self.post(tournament_id, body)
+            status, headers, answer, timing = self.timed_post(tournament_id, body)
             if status == 202:
-                self.note("created", tournament_id, status=status)
+                self.note("created", tournament_id, status=status,
+                          since_first_s=round(time.time() - first, 4), **timing)
                 break
             if status != 429 or time.monotonic() > deadline:
                 self.note("failed", tournament_id, status=status, body=answer)
@@ -223,6 +239,7 @@ def summary(values):
         "mean": round(statistics.fmean(values), 3),
         "p50": round(percentile(values, 0.5), 3),
         "p95": round(percentile(values, 0.95), 3),
+        "p99": round(percentile(values, 0.99), 3),
     }
 
 
@@ -267,6 +284,7 @@ def metrics(out):
         return received.get(event["event_id"], server)
 
     per_tournament, accepted_at, per_worker = {}, [], {}
+    all_waits, all_service = [], []
     for path in sorted(out.glob("*.tournament.json")):
         tid = path.name.removesuffix(".tournament.json")
         tournament = json.loads(path.read_text(encoding="utf-8"))
@@ -300,6 +318,8 @@ def metrics(out):
                 )
                 replay.record(pairing.match_id, winners[event["match_id"]])
                 mark_ready(replay, ready_since, tid, at)
+        all_waits += waits
+        all_service += service
         started = sum(1 for m in matches if m["attempts"])
         attempts = sum(len(m["attempts"]) for m in matches)
         created = stamp(events[0])
@@ -320,6 +340,7 @@ def metrics(out):
         }
     samples = [sum(s["running"].values()) for s in read_jsonl(out / "workers.jsonl")]
     created = [r["at"] for r in client if r["kind"] == "created"]
+    posts = [r for r in client if r["kind"] == "created" and "latency_s" in r]
     window = max(accepted_at) - min(created) if accepted_at and created else 0
     return {
         "run_seconds": round(window, 3),
@@ -329,8 +350,93 @@ def metrics(out):
         "mean_running_attempts": round(statistics.fmean(samples), 2) if samples else None,
         "attempts_per_worker": dict(sorted(per_worker.items())),
         "rejections_429": sum(1 for r in client if r["kind"] == "rejected"),
+        # Todas las partidas de todos los torneos: espera hasta emitirse y servicio.
+        "ready_to_issued_s": summary(all_waits),
+        "issued_to_accepted_s": summary(all_service),
+        # Desde el POST que obtuvo el 202 (con sus repeticiones por 503) y desde
+        # el primer POST de ese torneo (con las esperas por 429).
+        "create_latency_s": summary([r["latency_s"] for r in posts]),
+        "create_since_first_s": summary([r["since_first_s"] for r in posts]),
+        "client_retries": sum(r.get("retries", 0) for r in client),
+        "resources": resources(out),
         "tournaments": per_tournament,
     }
+
+
+def size_mib(text):
+    """'68.14MiB' → 68.14; también B, kB, KiB, MB, GB y GiB (docker stats)."""
+    units = {"KiB": 1 / 2**10, "MiB": 1, "GiB": 2**10, "kB": 1 / 2**10, "MB": 1,
+             "GB": 2**10, "B": 1 / 2**20}
+    for unit, factor in units.items():
+        if text.endswith(unit):
+            return float(text.removesuffix(unit)) * factor
+    raise ValueError(text)
+
+
+def resources(out):
+    """Media y máximo de CPU (%) y memoria (MiB) por proceso, de docker_stats.log
+    ('nombre 68.14MiB / 1GiB 80.57%') o local_stats.log ('nombre cpu=16.0% rss_kib=N')."""
+    samples: dict[str, dict[str, list[float]]] = {}
+    for name in ("docker_stats.log", "local_stats.log"):
+        path = Path(out) / name
+        if not path.exists():
+            continue
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            parts = line.split()
+            try:
+                if len(parts) == 5 and parts[2] == "/":
+                    who, memory, cpu = parts[0], size_mib(parts[1]), float(parts[4].rstrip("%"))
+                elif len(parts) == 3 and parts[1].startswith("cpu="):
+                    who = parts[0]
+                    cpu = float(parts[1].removeprefix("cpu=").rstrip("%"))
+                    memory = int(parts[2].removeprefix("rss_kib=")) / 1024
+                else:
+                    continue  # la línea con la hora
+            except ValueError:
+                continue
+            entry = samples.setdefault(who, {"cpu": [], "memory": []})
+            entry["cpu"].append(cpu)
+            entry["memory"].append(memory)
+    return {
+        who: {
+            "samples": len(v["cpu"]),
+            "cpu_pct_mean": round(statistics.fmean(v["cpu"]), 1),
+            "cpu_pct_max": round(max(v["cpu"]), 1),
+            "memory_mib_mean": round(statistics.fmean(v["memory"]), 1),
+            "memory_mib_max": round(max(v["memory"]), 1),
+        }
+        for who, v in sorted(samples.items())
+    } or None
+
+
+def recovery(out):
+    """Por cada fallo de faults.txt ('hora etiqueta'): segundos hasta el siguiente
+    evento, el siguiente result.accepted y el siguiente 202 que recibió el cliente.
+    El fallo y el cliente usan el mismo reloj: el de la máquina que ejecuta."""
+    out = Path(out)
+    path = out / "faults.txt"
+    if not path.exists():
+        return []
+    client = read_jsonl(out / "client.jsonl")
+    events = sorted((r["at"], r["event"]["event_type"]) for r in client if r["kind"] == "event")
+    created = sorted(r["at"] for r in client if r["kind"] == "created")
+
+    def after(at, times):
+        later = next((t for t in times if t > at), None)
+        return round(later - at, 3) if later else None
+
+    faults = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        stamp, _, label = line.partition(" ")
+        at = float(stamp)
+        faults.append({
+            "fault": label,
+            "at": at,
+            "next_event_s": after(at, [t for t, _ in events]),
+            "next_accepted_s": after(at, [t for t, k in events if k == "result.accepted"]),
+            "next_created_s": after(at, created),
+        })
+    return faults
 
 
 def main():
@@ -341,9 +447,9 @@ def main():
         api, out, body = sys.argv[2], sys.argv[3], json.loads(sys.argv[4])
         tournament_id = body["tournament_id"]
         client = Client(Api(api), out, f"client-{tournament_id}.jsonl")
-        status, _, answer = client.post(tournament_id, body)
+        status, _, answer, timing = client.timed_post(tournament_id, body)
         if status == 202:
-            client.note("created", tournament_id, status=status)
+            client.note("created", tournament_id, status=status, **timing)
         else:
             client.note("failed", tournament_id, status=status, body=answer)
         print(status)
@@ -353,6 +459,12 @@ def main():
         Client(Api(api), out, f"client-{tournament_id}.jsonl").follow(
             tournament_id, time.monotonic() + 1800
         )
+        return
+    if sys.argv[1:2] == ["recovery"]:
+        result = recovery(sys.argv[2])
+        Path(sys.argv[2], "recovery.json").write_text(json.dumps(result, indent=1),
+                                                      encoding="utf-8")
+        print(json.dumps(result))
         return
     if sys.argv[1:2] == ["metrics"]:
         result = metrics(sys.argv[2])

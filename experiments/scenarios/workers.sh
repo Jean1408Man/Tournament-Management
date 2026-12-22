@@ -57,6 +57,7 @@ sample_workers antes
 log "Worker que juega: $victim"
 restore=("$victim")
 leader=""
+mark_fault "worker-$case $victim"
 case "$case" in
   loss)
     docker kill --signal KILL "$victim" >/dev/null

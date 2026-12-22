@@ -21,6 +21,7 @@ sleep 3
 attempts_sql="SELECT a.attempt_id FROM attempts a JOIN matches m USING (match_id)
   WHERE m.tournament_id = '$tournament' AND a.state = '%s' ORDER BY a.attempt_id"
 use_leader
+mark_fault "coordinator-kill $COORDINATOR"
 coordinator_freeze
 running=$(db_scalar "$(printf "$attempts_sql" running)" | paste -sd, -)
 accepted=$(db_scalar "$(printf "$attempts_sql" accepted)" | paste -sd, -)

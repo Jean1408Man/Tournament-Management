@@ -50,6 +50,7 @@ loader=$!
 sleep 15
 use_leader
 log "Matado el líder $COORDINATOR (término $(status_of "$COORDINATOR" term))"
+mark_fault "leader-kill $COORDINATOR"
 coordinator_kill
 sleep 10
 log "Arrancado de nuevo $COORDINATOR: listo en $(coordinator_restore) s"

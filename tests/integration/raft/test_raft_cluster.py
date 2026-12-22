@@ -7,6 +7,8 @@ import re
 
 LEADER_ELECTED = re.compile(r"^Líder elegido en el término (\d+)$")
 APPLIED = re.compile(r"^Aplicada la entrada (\d+) del término (\d+)$")
+REPLACED = re.compile(
+    r"^Sustituidas las entradas (\d+) a (\d+) por las del líder del término (\d+)$")
 
 
 def commands_in(log):
@@ -91,6 +93,8 @@ def test_minority_leader_steps_down_and_its_uncommitted_suffix_is_replaced(raft_
     raft_cluster.resume(old)
     log = raft_cluster.wait_same_log()
     assert commands_in(log) == ["mayoria"]
+    # La sustitución queda en el registro del viejo líder (evidencia de raft_check.py).
+    assert any(REPLACED.match(m) for m in raft_cluster.messages(old))
 
 
 def test_restarted_node_keeps_its_term_vote_and_log(raft_cluster):

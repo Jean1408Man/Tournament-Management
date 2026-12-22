@@ -7,8 +7,8 @@ modo solos (`TM_SCENARIO_MODE=docker|local` lo fuerza).
 
 ## Los escenarios
 
-Los de la Fase 1 que mataban o aislaban workers de Ray se retiraron con Ray;
-sus resultados siguen en la campaña guardada.
+Cada uno tiene su ficha (afirmación, predicción, configuración y fallo
+provocado) en [doc/registro-experimental.md](../../doc/registro-experimental.md).
 
 - **`coordinator-restart.sh` — caída del coordinador que juega.** Con partidas en
   curso mata al líder de Raft (en local, al único coordinador) y lo arranca de
@@ -26,10 +26,14 @@ sus resultados siguen en la campaña guardada.
   a la vez). Se espera: partida repetida con generación mayor sin derrota
   (`worker_lost` o `leader_changed`), un resultado aceptado por partida, el worker
   vuelve disponible con otra encarnación, y `tm verify` en verde.
-- **`coordinators.sh CASO` — dos coordinadores caídos (solo Docker, 5 coordinadores).**
+- **`coordinators.sh CASO` — dos coordinadores fuera (solo Docker, 5 coordinadores).**
   `leader-and-follower` y `two-followers`: con intentos en curso se matan dos
   coordinadores a la vez. Se espera: el torneo termina, sigue habiendo mayoría; si
   cae el líder, el nuevo da por perdidos los intentos (`leader_changed`) y los repite.
+  `minority-leader`: partición 2|3 con el líder en el lado pequeño. El líder aislado
+  escribe en su log un registro que no puede confirmar (503); al reparar la red lo
+  sustituye por las entradas del líder nuevo (queda en su registro) y el bot no existe
+  hasta que el cliente repite con la misma clave.
 - **`pairs.sh CASO` — pares de fallos de la matriz del diseño (solo Docker, 5
   coordinadores y ≥3 workers).** `follower-and-worker`, `two-workers`,
   `same-coordinator-processes` (servicio + PostgreSQL del líder),
@@ -54,7 +58,30 @@ término, en todos los nodos).
   vez y mide. Uso: `bash experiments/scenarios/load.sh NOMBRE --mix
   round_robin:6x1,elimination:4x2 --bot slow`. Se espera: varios torneos
   avanzan a la vez sin pasar de los workers; con más torneos que el límite de
-  admisión, el exceso recibe 429 y entra al reintentar.
+  admisión, el exceso recibe 429 y entra al reintentar. El cliente habla con el
+  líder (lista de direcciones con el líder primero).
+- **`late-result.sh` — resultado tardío y reenvío autenticado (solo Docker).** Se
+  mata el worker que juega; con el reintento aceptado se envían al líder, con el token
+  de workers válido, el resultado del intento viejo (`stale_attempt`), otra vez el
+  aceptado (`duplicate`) y el viejo con un token inválido (401).
+- **`cancelled-tournament.sh` — cancelación con partidas en curso (solo Docker).**
+  Se cancela y se envía un resultado del intento en curso con la identidad de su
+  worker. Se espera: sin intentos nuevos en 20 s, ningún resultado aceptado y el
+  enviado descartado (`tournament_not_running`).
+- **`client-retry.sh` — respuesta perdida y petición duplicada (solo Docker).** El
+  cliente crea sin leer la respuesta, se mata al líder y repite con la misma clave en
+  otro coordinador (202, el mismo torneo); dos envíos simultáneos a coordinadores
+  distintos dan la misma respuesta y un solo torneo; otra semilla con la misma clave
+  da 409.
+- **`stale-discovery.sh` — listas de coordinadores desactualizadas (solo Docker).** Con
+  el primer coordinador de todas las listas caído, un cliente crea un torneo y un
+  worker reiniciado vuelve a estar disponible; un antiguo líder responde `not_leader`
+  a una espera de trabajo y a una entrega.
+- **`retry-storm.sh` — clientes que repiten durante una elección (solo Docker).** Veinte
+  clientes leen sin parar mientras se mata al líder; mide peticiones por operación y
+  por segundo antes y después del fallo (`storm.json`).
+
+Pendiente de decidir: el escenario de nodo lento y pérdida de paquetes.
 
 ## Ejecutar
 
@@ -65,7 +92,7 @@ Con el clúster en marcha (`bash deploy/docker/start-cluster.sh` o
 bash experiments/scenarios/coordinator-restart.sh
 ```
 
-La campaña completa (repeticiones, arranque y parada del clúster):
+La campaña completa (medida del arranque, repeticiones y parada del clúster):
 
 ```bash
 bash experiments/campaign.sh docker
@@ -73,6 +100,13 @@ bash experiments/campaign.sh docker
 
 ```bash
 python experiments/tools/summarize.py experiments/results/campaign-docker-<fecha>.log
+```
+
+Una ronda de la comparación con la Fase 1 (arranque, cargas, pérdida de un worker
+y saturación), alternando con la misma ronda en la rama de la Fase 1:
+
+```bash
+bash experiments/compare.sh
 ```
 
 En Git Bash no se exporta `MSYS_NO_PATHCONV` para los escenarios: rompe
@@ -87,6 +121,12 @@ En Git Bash no se exporta `MSYS_NO_PATHCONV` para los escenarios: rompe
 - `client.jsonl`: lo que el cliente creó y vio en vivo.
 - `verify.json`: el informe de `tm verify`; una violación cuenta como fallo.
 - `meta.json`: revisión, configuración (secretos enmascarados), hardware y comando.
+- `metrics.json` (cargas): partidas/s, intentos simultáneos, latencias p50/p95/p99
+  de creación, espera y servicio, repeticiones del cliente y CPU y memoria por
+  proceso (de `docker_stats.log` o `local_stats.log`).
+- `faults.txt` y `recovery.json` (escenarios con fallo provocado): hora de cada
+  fallo y segundos hasta el siguiente evento, resultado aceptado y 202 del cliente.
+- `startup.json` (arranque) y `storm.json` (clientes que repiten).
 
 ## Configuración
 
@@ -104,8 +144,10 @@ En Git Bash no se exporta `MSYS_NO_PATHCONV` para los escenarios: rompe
 ## Utilidades (`experiments/tools/`)
 
 `lib.sh` (API, esperas y acciones sobre el clúster), `checks.py` (comprobaciones
-comunes), `load.py` (cliente: crea, escucha y guarda evidencia), `meta.py` y
-`summarize.py`.
+comunes), `load.py` (cliente: crea, escucha, guarda evidencia y calcula métricas y
+recuperación), `meta.py`, `summarize.py`, `raft_check.py`, `trace.py`,
+`startup.sh` (tiempo de arranque), `storm.py` (clientes que repiten) y
+`complexity.sh` (líneas de código y dependencias de una revisión, solo con git).
 
 ## Límites
 
@@ -124,5 +166,6 @@ derrota atribuida a infraestructura. La terminación requiere capacidad sana,
 persistencia disponible y presupuesto de reintentos. Una partida puede quedar
 bloqueada si esas condiciones no se cumplen.
 Las duraciones y la cantidad de workers son parámetros de cada experimento,
-no garantías del contrato. Los resultados observados están en
-[la campaña](../../doc/campaign-fase1/resultados.md).
+no garantías del contrato. Los resultados de la Fase 1 están en
+[campaign-fase1](../../doc/campaign-fase1/resultados.md); los de la Fase 3, en
+[registro-experimental.md](../../doc/registro-experimental.md).

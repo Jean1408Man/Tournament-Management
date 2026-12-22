@@ -161,6 +161,7 @@ check_consensus() {  # revisión de los registros de Raft de todos los coordinad
 
 finish() {
   wait_followers
+  record_recovery
   save_node_logs
   check_consensus
   verify_evidence
@@ -169,6 +170,50 @@ finish() {
     exit 1
   fi
   log "Resultado: todas las comprobaciones correctas"
+}
+
+# --- Tiempo de recuperación (Fase 3) ---
+# mark_fault anota la hora exacta de un fallo provocado (reloj de esta máquina,
+# el mismo que usa el cliente en client.jsonl); finish calcula con load.py
+# recovery cuánto tardó el cliente en recibir el siguiente evento, el siguiente
+# result.accepted y el siguiente 202 (recovery.json).
+mark_fault() {  # etiqueta...
+  printf '%s %s\n' "$("$PY" -c 'import time; print(time.time())')" "$*" >> "$RESULTS/faults.txt"
+}
+record_recovery() {
+  [[ -f "$RESULTS/faults.txt" ]] || return 0
+  log "INFO  recuperación: $("$PY" experiments/tools/load.py recovery "$RESULTS")"
+}
+
+# Lista de direcciones con el líder de Raft primero (las medidas hablan con el
+# líder). Sin Raft (Fase 1) o sin líder visible, la lista tal cual.
+leader_first() {
+  local n lead rest="" address
+  for ((n = 1; n <= NODES; n++)); do
+    if [[ "$(raft_role_of "$n")" == leader ]]; then
+      lead="http://127.0.0.1:$((BASE_PORT + n))"
+      for address in "${APIS[@]}"; do [[ $address == "$lead" ]] || rest+=",$address"; done
+      echo "$lead$rest"
+      return 0
+    fi
+  done
+  echo "$API"
+}
+
+# --- Mensajes de worker inyectados (F21) ---
+worker_incarnation() {  # worker → su encarnación actual, según su propio registro
+  docker logs "$1" 2>&1 | grep -oE 'encarnación [0-9a-f]{32}\)' | tail -1 | grep -oE '[0-9a-f]{32}'
+}
+worker_token() {  # token de workers, leído del entorno de un worker en marcha
+  docker container inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$1" |
+    sed -n 's/^TM_WORKER_TOKEN=//p' | head -1
+}
+worker_post() {  # número-de-coordinador ruta cuerpo [token] → "código cuerpo"
+  local token="${4:-$(worker_token "$(docker ps --format '{{.Names}}' | grep -m1 -E '^tm-worker-[0-9]+$')")}"
+  curl -s -o "$RESULTS/worker-post.json" -w '%{http_code}' --max-time 30 -X POST \
+    -H 'Content-Type: application/json' -H "Authorization: Bearer $token" --data "$3" \
+    "http://127.0.0.1:$((BASE_PORT + $1))/internal/workers/$2" || printf '000'
+  printf ' %s\n' "$(cat "$RESULTS/worker-post.json" 2>/dev/null)"
 }
 
 register() {  # id archivo-del-bot

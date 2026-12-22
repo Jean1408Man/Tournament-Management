@@ -163,6 +163,8 @@ Los datos se conservan hasta el próximo arranque.
 - [doc/decisiones.md](doc/decisiones.md): decisiones de arquitectura de la Fase 2 y mecanismos omitidos.
 - [doc/infraestructura.md](doc/infraestructura.md): infraestructura externa y librerías.
 - [doc/pruebas-fase2.md](doc/pruebas-fase2.md): pruebas de la Fase 2.
+- [doc/registro-experimental.md](doc/registro-experimental.md): registro experimental de la Fase 3 (escenario, afirmación, predicción, evidencia y resultado de cada experimento).
+- [doc/comparacion.md](doc/comparacion.md): comparación de la Fase 1 (Ray) con la Fase 2.
 - [doc/api-contract.md](doc/api-contract.md): contrato HTTP.
 - [doc/decisiones-fase1.md](doc/decisiones-fase1.md), [doc/mapa-middleware.md](doc/mapa-middleware.md) y [doc/campaign-fase1/](doc/campaign-fase1/resultados.md): decisiones, mapa del middleware y campaña de fallos y carga de la Fase 1, con Ray.
 - [deploy/README.md](deploy/README.md) y [deploy/OPERATIONS.md](deploy/OPERATIONS.md): despliegue y operación.

@@ -36,7 +36,7 @@ sampler=$!
 trap 'kill "$sampler" 2>/dev/null || true' EXIT
 
 set +e
-PYTHONPATH=src PYTHONIOENCODING=utf-8 "$PY" experiments/tools/load.py --api "$API" \
+PYTHONPATH=src PYTHONIOENCODING=utf-8 "$PY" experiments/tools/load.py --api "$(leader_first)" \
   --out "$RESULTS" --prefix "load-$name-$STAMP" "$@" | tee -a "$RESULTS/resumen.txt"
 status=${PIPESTATUS[0]}
 set -e

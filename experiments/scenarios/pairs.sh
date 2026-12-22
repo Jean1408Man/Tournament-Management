@@ -89,6 +89,7 @@ sample_workers antes
 log "Workers que juegan: ${busy[*]}"
 restore=()
 leader=$(bash deploy/docker/coordinator.sh leader)
+mark_fault "pair $case"
 case "$case" in
   follower-and-worker)
     follower=$(bash deploy/docker/coordinator.sh follower)

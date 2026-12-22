@@ -152,6 +152,9 @@ class WorkerAgent:
                 running.cancel.set()
             self._attempts.clear()
             self.incarnation = uuid4().hex
+            logger.info(
+                "Worker %s se presenta de nuevo (encarnación %s)", self.name, self.incarnation
+            )
 
     def _start(self, attempt: AttemptSpec) -> None:
         with self._lock:

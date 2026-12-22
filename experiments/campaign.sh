@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Campaña mínima: cada escenario con repeticiones y tm verify en
-# cada ejecución. Escenarios clave (carga): 5; resto: 3. Hasta la etapa 3 de la
-# Fase 2, los de workers (workers.sh) solo corren en Docker.
+# Campaña: cada escenario con repeticiones y tm verify en cada ejecución.
+# Escenarios clave (carga): 5; resto: 3. Los escenarios que provocan fallos con
+# Docker (workers, partición, mensajes inyectados) solo corren en Docker; en
+# Docker la campaña empieza midiendo el arranque (experiments/tools/startup.sh).
 # Uso: bash experiments/campaign.sh [docker|local]
 #   TM_CAMPAIGN_KEY_REPS / TM_CAMPAIGN_REPS cambian las repeticiones (local: 1 y 1).
 # Arranca el clúster (deploy/docker/start-cluster.sh o deploy/local/local-cluster.sh), lo
@@ -45,7 +46,15 @@ S=experiments/scenarios
 SLOW=(--mix round_robin:6x1,elimination:4x2,elimination:2x1 --bot slow --piles "[5,5,5]")
 NIM=(--mix round_robin:16x1,elimination:8x2 --bot optimal)
 
-cluster
+if [[ $mode == docker ]]; then
+  for ((i = 1; i <= rest; i++)); do
+    MSYS_NO_PATHCONV=1 bash deploy/docker/stop-cluster.sh >/dev/null 2>&1
+    run 1 env MSYS_NO_PATHCONV=1 bash experiments/tools/startup.sh bash deploy/docker/start-cluster.sh
+  done
+  echo "cluster (arrancado por startup.sh) $(date +%T)" | tee -a "$log"
+else
+  cluster
+fi
 run "$key" bash experiments/scenarios/load.sh carga-lenta "${SLOW[@]}"
 run "$key" bash experiments/scenarios/load.sh carga-nim "${NIM[@]}"
 run "$rest" bash "$S/faulty-bot.sh"
@@ -53,6 +62,9 @@ run "$rest" bash "$S/coordinator-restart.sh"
 if [[ $mode == docker ]]; then
   for case in loss pause partition drain leader-and-worker; do
     run "$rest" bash "$S/workers.sh" "$case"
+  done
+  for scenario in late-result cancelled-tournament client-retry stale-discovery retry-storm; do
+    run "$rest" bash "$S/$scenario.sh"
   done
 fi
 # Matriz de pares de la Fase 2 (sección 5.2 del diseño): necesita un clúster de 5
@@ -62,13 +74,13 @@ if [[ $mode == docker ]]; then
   if (($(docker ps --format '{{.Names}}' | grep -cE '^tm-coordinator-[0-9]+$') == 5)); then
     run "$rest" bash "$S/trace.sh"
     run "$rest" bash "$S/suspect-load.sh"
-    for case in leader-and-follower two-followers; do run "$rest" bash "$S/coordinators.sh" "$case"; done
+    for case in leader-and-follower two-followers minority-leader; do run "$rest" bash "$S/coordinators.sh" "$case"; done
     for case in follower-and-worker two-workers same-coordinator-processes \
         coordinator-processes-two-nodes worker-agent-and-node; do
       run "$rest" bash "$S/pairs.sh" "$case"
     done
   else
-    echo "Aviso: el clúster no es de 5 coordinadores; se omiten trace, suspect-load, coordinators y pairs" | tee -a "$log"
+    echo "Aviso: el clúster no es de 5 coordinadores; se omiten trace, suspect-load, coordinators (también minority-leader) y pairs" | tee -a "$log"
   fi
 fi
 cluster TM_MAX_ACTIVE_TOURNAMENTS=3

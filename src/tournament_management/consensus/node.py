@@ -7,8 +7,9 @@ a tomarlo para reflejar lo escrito. Como el término solo cambia con `_disk`, no
 puede cambiar entre la decisión y la escritura. Orden fijo: primero `_disk` y
 después `_lock`, nunca al revés.
 
-Evidencia: cada cambio de término, cada elección ganada y cada entrada aplicada
-queda en el registro de texto del nodo.
+Evidencia: cada cambio de término, cada elección ganada, cada entrada aplicada
+y cada sustitución de entradas no confirmadas queda en el registro de texto del
+nodo.
 """
 
 import logging
@@ -208,6 +209,11 @@ class RaftNode:
                 if not matches:
                     return AppendReply(self._term, False, len(self._terms))
                 if fresh:
+                    if fresh[0].index <= len(self._terms):
+                        logger.info(
+                            "Sustituidas las entradas %s a %s por las del líder del término %s",
+                            fresh[0].index, len(self._terms), request.term,
+                        )
                     del self._terms[fresh[0].index - 1 :]
                     self._terms.extend(entry.term for entry in fresh)
                 last_new = prev + len(request.entries)
