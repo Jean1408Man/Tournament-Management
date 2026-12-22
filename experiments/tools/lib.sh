@@ -58,12 +58,26 @@ run_checks() {
 
 finish() {
   wait_followers
+  record_recovery
   verify_evidence
   if ((FAILURES)); then
     log "Resultado: $FAILURES comprobación(es) fallida(s)"
     exit 1
   fi
   log "Resultado: todas las comprobaciones correctas"
+}
+
+# --- Tiempo de recuperación (Fase 3) ---
+# mark_fault anota la hora exacta de un fallo provocado (reloj de esta máquina,
+# el mismo que usa el cliente en client.jsonl); finish calcula con load.py
+# recovery cuánto tardó el cliente en recibir el siguiente evento, el siguiente
+# result.accepted y el siguiente 202 (recovery.json).
+mark_fault() {  # etiqueta...
+  printf '%s %s\n' "$("$PY" -c 'import time; print(time.time())')" "$*" >> "$RESULTS/faults.txt"
+}
+record_recovery() {
+  [[ -f "$RESULTS/faults.txt" ]] || return 0
+  log "INFO  recuperación: $("$PY" experiments/tools/load.py recovery "$RESULTS")"
 }
 
 register() {  # id archivo-del-bot

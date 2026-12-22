@@ -15,6 +15,7 @@ victim=$(worker_of_event "$event")
 log "Intento $(field "$event" attempt_id) enviado a $victim; se mata en 3 s"
 sleep 3
 sample_workers antes
+mark_fault "worker-loss $victim"
 worker_kill "$victim"
 log "Matado $victim"
 for _ in $(seq 1 12); do sleep 5; sample_workers tras-matar; done

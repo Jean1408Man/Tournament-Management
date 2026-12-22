@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Campaña mínima: cada escenario con repeticiones y tm verify en
 # cada ejecución. Escenarios clave (worker muerto, partición, carga): 5; resto: 3.
+# En Docker empieza midiendo el arranque (experiments/tools/startup.sh).
 # Uso: bash experiments/campaign.sh [docker|local]
 #   TM_CAMPAIGN_KEY_REPS / TM_CAMPAIGN_REPS cambian las repeticiones (local: 1 y 1).
 # Arranca el clúster (deploy/docker/start-cluster.sh o deploy/local/local-cluster.sh), lo
@@ -44,7 +45,17 @@ S=experiments/scenarios
 SLOW=(--mix round_robin:6x1,elimination:4x2,elimination:2x1 --bot slow --piles "[5,5,5]")
 NIM=(--mix round_robin:16x1,elimination:8x2 --bot optimal)
 
-cluster
+# En Docker se mide antes el arranque (como en la Fase 2); startup.sh deja el
+# clúster arrancado.
+if [[ $mode == docker ]]; then
+  for ((i = 1; i <= rest; i++)); do
+    MSYS_NO_PATHCONV=1 bash deploy/docker/stop-cluster.sh >/dev/null 2>&1
+    run 1 env MSYS_NO_PATHCONV=1 TM_BACKEND=ray bash experiments/tools/startup.sh bash deploy/docker/start-cluster.sh
+  done
+  echo "cluster (arrancado por startup.sh) $(date +%T)" | tee -a "$log"
+else
+  cluster
+fi
 run "$key" bash "$S/worker-loss.sh"
 [[ $mode == docker ]] && run "$key" bash "$S/worker-partition.sh"
 run "$key" bash experiments/scenarios/load.sh carga-lenta "${SLOW[@]}"
